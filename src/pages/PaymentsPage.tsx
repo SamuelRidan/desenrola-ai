@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import {
   Wallet, CreditCard, Plus, Pencil, Trash2, CheckCircle, TrendingUp,
   Calendar, FileText, AlertTriangle, Calculator, ChevronRight, X, StickyNote,
-  CircleDollarSign, Percent, Users, User
+  CircleDollarSign, Percent, Users, User, ChevronLeft, Receipt, Layers
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -25,16 +25,18 @@ const MONTHS = [
   "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"
 ];
 
+const MONTHS_SHORT = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+
 const formatBRL = (v: number) =>
-  v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 const USER_COLORS = [
-  { bg: "bg-violet-500/15", text: "text-violet-600", border: "border-violet-500/25" },
-  { bg: "bg-sky-500/15", text: "text-sky-600", border: "border-sky-500/25" },
-  { bg: "bg-amber-500/15", text: "text-amber-600", border: "border-amber-500/25" },
-  { bg: "bg-rose-500/15", text: "text-rose-600", border: "border-rose-500/25" },
-  { bg: "bg-emerald-500/15", text: "text-emerald-600", border: "border-emerald-500/25" },
-  { bg: "bg-indigo-500/15", text: "text-indigo-600", border: "border-indigo-500/25" },
+  { bg: "bg-violet-500/15", text: "text-violet-600", border: "border-violet-500/25", ring: "ring-violet-500/20" },
+  { bg: "bg-sky-500/15", text: "text-sky-600", border: "border-sky-500/25", ring: "ring-sky-500/20" },
+  { bg: "bg-amber-500/15", text: "text-amber-600", border: "border-amber-500/25", ring: "ring-amber-500/20" },
+  { bg: "bg-rose-500/15", text: "text-rose-600", border: "border-rose-500/25", ring: "ring-rose-500/20" },
+  { bg: "bg-emerald-500/15", text: "text-emerald-600", border: "border-emerald-500/25", ring: "ring-emerald-500/20" },
+  { bg: "bg-indigo-500/15", text: "text-indigo-600", border: "border-indigo-500/25", ring: "ring-indigo-500/20" },
 ];
 
 function getInitials(name: string) {
@@ -66,15 +68,24 @@ type StatementWithCard = {
 };
 
 export default function PaymentsPage() {
-  const { user, role } = useAuth();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
-  const [selectedCardId, setSelectedCardId] = useState<string>("");
+
+  // "all" or specific card_id
+  const [selectedCardId, setSelectedCardId] = useState<string>("all");
+  // Month key "YYYY-MM"
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string>("");
+
   const [paymentDialog, setPaymentDialog] = useState<{
     open: boolean;
     statementId: string;
     totalFatura: number;
     monthLabel: string;
-  }>({ open: false, statementId: "", totalFatura: 0, monthLabel: "" });
+    cardName: string;
+    preselectedUserId?: string;
+    suggestedAmount?: number;
+  }>({ open: false, statementId: "", totalFatura: 0, monthLabel: "", cardName: "" });
+
   const [payAmount, setPayAmount] = useState("");
   const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
   const [payNotes, setPayNotes] = useState("");
@@ -89,12 +100,10 @@ export default function PaymentsPage() {
   const [simMonths, setSimMonths] = useState(6);
   const [simRateOverride, setSimRateOverride] = useState<string>("");
 
-  // ── Queries ──
-
+  // ── 1. Fetch Cards ──
   const { data: cards } = useQuery({
     queryKey: ["credit-cards"],
     queryFn: async () => {
-      // Try with interest_rate first, fallback without it
       const { data, error } = await supabase
         .from("credit_cards")
         .select("*")
@@ -107,26 +116,21 @@ export default function PaymentsPage() {
     },
   });
 
-  const { data: statements } = useQuery({
-    queryKey: ["payment-statements", selectedCardId],
+  // ── 2. Fetch All Statements (Completed) ──
+  const { data: allStatements = [], isLoading: isLoadingStatements } = useQuery({
+    queryKey: ["payment-all-statements"],
     queryFn: async () => {
-      if (!selectedCardId) return [];
-      // Try fetching with interest_rate, fallback to just name
       let result = await supabase
         .from("statements")
         .select("*, credit_cards(name, interest_rate)")
-        .eq("card_id", selectedCardId)
         .eq("status", "completed")
         .order("year", { ascending: false })
         .order("month", { ascending: false });
 
       if (result.error) {
-        // Fallback without interest_rate (column may not exist yet)
-        console.warn("Fallback query without interest_rate:", result.error.message);
         result = await supabase
           .from("statements")
           .select("*, credit_cards(name)")
-          .eq("card_id", selectedCardId)
           .eq("status", "completed")
           .order("year", { ascending: false })
           .order("month", { ascending: false });
@@ -134,29 +138,59 @@ export default function PaymentsPage() {
 
       return (result.data ?? []) as StatementWithCard[];
     },
-    enabled: !!selectedCardId,
   });
 
-  const statementIds = useMemo(
-    () => (statements ?? []).map((s) => s.id),
-    [statements]
-  );
+  // Statements filtered by selectedCardId ("all" or specific card)
+  const filteredStatements = useMemo(() => {
+    if (selectedCardId === "all") return allStatements;
+    return allStatements.filter((s) => s.card_id === selectedCardId);
+  }, [allStatements, selectedCardId]);
 
-  const { data: payments } = useQuery({
-    queryKey: ["invoice-payments", statementIds],
-    queryFn: async () => {
-      if (statementIds.length === 0) return [];
-      const { data } = await supabase
-        .from("invoice_payments")
-        .select("*")
-        .in("statement_id", statementIds)
-        .order("payment_date", { ascending: false });
-      return (data ?? []) as PaymentRow[];
-    },
-    enabled: statementIds.length > 0,
-  });
+  // Group filtered statements by Month/Year (desc)
+  const monthGroups = useMemo(() => {
+    const map = new Map<string, { key: string; month: number; year: number; label: string; statements: StatementWithCard[] }>();
+    for (const s of filteredStatements) {
+      const key = `${s.year}-${String(s.month).padStart(2, "0")}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          month: s.month,
+          year: s.year,
+          label: `${MONTHS[s.month - 1]} ${s.year}`,
+          statements: [],
+        });
+      }
+      map.get(key)!.statements.push(s);
+    }
+    const groups = Array.from(map.values());
+    groups.sort((a, b) => (a.year !== b.year ? b.year - a.year : b.month - a.month));
+    return groups;
+  }, [filteredStatements]);
 
-  // Profiles for user dropdown
+  // Auto-select latest month when available or when card changes
+  useEffect(() => {
+    if (monthGroups.length > 0) {
+      const exists = monthGroups.some((g) => g.key === selectedMonthKey);
+      if (!exists) {
+        setSelectedMonthKey(monthGroups[0].key);
+      }
+    } else {
+      setSelectedMonthKey("");
+    }
+  }, [monthGroups, selectedMonthKey]);
+
+  // Current active month group
+  const currentMonthGroup = useMemo(() => {
+    if (!monthGroups || monthGroups.length === 0) return null;
+    return monthGroups.find((g) => g.key === selectedMonthKey) || monthGroups[0] || null;
+  }, [monthGroups, selectedMonthKey]);
+
+  // Statement IDs of the active month (1 statement if specific card, or multiple if "all")
+  const activeStatementIds = useMemo(() => {
+    return (currentMonthGroup?.statements ?? []).map((s) => s.id);
+  }, [currentMonthGroup]);
+
+  // ── 3. Fetch Profiles ──
   const { data: profiles } = useQuery({
     queryKey: ["all-profiles"],
     queryFn: async () => {
@@ -179,22 +213,188 @@ export default function PaymentsPage() {
     return map;
   }, [profileMap]);
 
-  // Transactions for all statements of selected card (used for assignments + unassigned calc)
-  const { data: allTransactions } = useQuery({
-    queryKey: ["statement-transactions", statementIds],
+  // ── 4. Fetch Transactions for the Active Statement(s) ──
+  // Scoped to activeStatementIds so PostgREST 1000-row limit never cuts off data!
+  const { data: transactions, isLoading: isLoadingTxs } = useQuery({
+    queryKey: ["statement-txs-payments", activeStatementIds],
     queryFn: async () => {
-      if (statementIds.length === 0) return [];
-      const { data } = await supabase
+      if (activeStatementIds.length === 0) return [];
+      const { data, error } = await supabase
         .from("transactions")
-        .select("id, statement_id, amount, type, transaction_assignments(user_id, share_amount)")
-        .in("statement_id", statementIds);
+        .select("id, amount, type, description, statement_id, card_holder, transaction_assignments(user_id, share_amount)")
+        .in("statement_id", activeStatementIds)
+        .limit(5000);
+
+      if (error) throw error;
       return data ?? [];
     },
-    enabled: statementIds.length > 0,
+    enabled: activeStatementIds.length > 0,
   });
 
-  // ── Mutations ──
+  // ── 5. Fetch Payments for Active Statement(s) ──
+  const { data: currentPayments } = useQuery({
+    queryKey: ["invoice-payments-current", activeStatementIds],
+    queryFn: async () => {
+      if (activeStatementIds.length === 0) return [];
+      const { data, error } = await supabase
+        .from("invoice_payments")
+        .select("*")
+        .in("statement_id", activeStatementIds)
+        .order("payment_date", { ascending: false });
 
+      if (error) throw error;
+      return (data ?? []) as PaymentRow[];
+    },
+    enabled: activeStatementIds.length > 0,
+  });
+
+  // ── 6. Fetch Payments of all statements for quick pill indicators ──
+  const allStmtIds = useMemo(() => allStatements.map((s) => s.id), [allStatements]);
+  const { data: allPayments } = useQuery({
+    queryKey: ["invoice-payments-all", allStmtIds.length],
+    queryFn: async () => {
+      if (allStmtIds.length === 0) return [];
+      const { data } = await supabase
+        .from("invoice_payments")
+        .select("statement_id, amount_paid")
+        .in("statement_id", allStmtIds);
+      return (data ?? []) as { statement_id: string; amount_paid: number }[];
+    },
+    enabled: allStmtIds.length > 0,
+  });
+
+  const paidTotalsByStatement = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const p of allPayments ?? []) {
+      map[p.statement_id] = (map[p.statement_id] || 0) + Number(p.amount_paid || 0);
+    }
+    return map;
+  }, [allPayments]);
+
+  // ── 7. Detailed Canonical Calculations ──
+  // Exactly matching TransactionsPage logic for 100% data fidelity
+  const summary = useMemo(() => {
+    if (!currentMonthGroup) return null;
+
+    let purchasesPositive = 0;
+    let purchasesNegative = 0;
+    let interest = 0;
+    const byUser: Record<string, { userId: string; name: string; assigned: number; txCount: number }> = {};
+    let assignedTotal = 0;
+
+    for (const t of transactions ?? []) {
+      const amt = Number(t.amount) || 0;
+      const type = t.type || "purchase";
+
+      if (type === "payment") {
+        continue;
+      } else if (type === "interest") {
+        interest += amt;
+      } else {
+        if (amt < 0) purchasesNegative += Math.abs(amt);
+        else purchasesPositive += amt;
+      }
+
+      const assigns = (t as any).transaction_assignments;
+      if (assigns && assigns.length > 0 && type !== "payment") {
+        for (const a of assigns) {
+          const uid = a.user_id;
+          const share = Number(a.share_amount) || 0;
+          const name = profileMap[uid] || "Sem nome";
+          if (!byUser[uid]) byUser[uid] = { userId: uid, name, assigned: 0, txCount: 0 };
+          byUser[uid].assigned += share;
+          byUser[uid].txCount += 1;
+          assignedTotal += share;
+        }
+      }
+    }
+
+    const purchases = purchasesPositive - purchasesNegative;
+    const totalCharges = Math.round((purchases + interest) * 100) / 100;
+
+    // Statement doc totals
+    let previousBalance = 0;
+    let totalFaturaDoc = 0;
+    for (const s of currentMonthGroup.statements) {
+      previousBalance += Number(s.previous_balance) || 0;
+      totalFaturaDoc += Number(s.total_fatura) || 0;
+    }
+
+    // Canonical invoice total formula: total_fatura > 0 ? total_fatura : (previous_balance + totalCharges)
+    const invoiceTotal = totalFaturaDoc > 0 ? totalFaturaDoc : Math.round((previousBalance + totalCharges) * 100) / 100;
+
+    // Total registered payments for these statements
+    const totalPaid = (currentPayments ?? []).reduce((sum, p) => sum + Number(p.amount_paid || 0), 0);
+
+    // Invoice Open Balance
+    const invoiceOpenBalance = Math.max(0, Math.round((invoiceTotal - totalPaid) * 100) / 100);
+    const percentPaid = invoiceTotal > 0 ? Math.min(100, (totalPaid / invoiceTotal) * 100) : 0;
+
+    // Payments by user
+    const paymentsByUser: Record<string, number> = {};
+    for (const p of currentPayments ?? []) {
+      if (p.paid_by_user_id) {
+        paymentsByUser[p.paid_by_user_id] = (paymentsByUser[p.paid_by_user_id] || 0) + Number(p.amount_paid || 0);
+      }
+    }
+
+    // Round assignedTotal
+    const cleanAssignedTotal = Math.round(assignedTotal * 100) / 100;
+
+    // Unassigned charges amount: total charges minus what was assigned to individuals
+    const unassignedAmount = Math.max(0, Math.round((totalCharges - cleanAssignedTotal) * 100) / 100);
+
+    // Combine users list (assigned, paid, open)
+    const allUserIds = new Set([...Object.keys(byUser), ...Object.keys(paymentsByUser)]);
+    let usersTotalPaid = 0;
+    let usersTotalOpen = 0;
+
+    const users = Array.from(allUserIds).map((uid) => {
+      const assigned = Math.round((byUser[uid]?.assigned || 0) * 100) / 100;
+      const paid = Math.round((paymentsByUser[uid] || 0) * 100) / 100;
+      const open = Math.max(0, Math.round((assigned - paid) * 100) / 100);
+      const userPctPaid = assigned > 0 ? Math.min(100, (paid / assigned) * 100) : (paid > 0 ? 100 : 0);
+
+      usersTotalPaid += paid;
+      usersTotalOpen += open;
+
+      return {
+        userId: uid,
+        name: profileMap[uid] || byUser[uid]?.name || "Desconhecido",
+        assigned,
+        paid,
+        open,
+        percentPaid: userPctPaid,
+        txCount: byUser[uid]?.txCount || 0,
+      };
+    }).sort((a, b) => b.open - a.open || b.assigned - a.assigned);
+
+    usersTotalPaid = Math.round(usersTotalPaid * 100) / 100;
+    usersTotalOpen = Math.round(usersTotalOpen * 100) / 100;
+
+    return {
+      monthLabel: currentMonthGroup.label,
+      month: currentMonthGroup.month,
+      year: currentMonthGroup.year,
+      statements: currentMonthGroup.statements,
+      invoiceTotal,
+      totalCharges,
+      purchases,
+      interest,
+      previousBalance,
+      totalPaid,
+      invoiceOpenBalance,
+      percentPaid,
+      assignedTotal: cleanAssignedTotal,
+      unassignedAmount,
+      users,
+      usersTotalPaid,
+      usersTotalOpen,
+      payments: currentPayments ?? [],
+    };
+  }, [currentMonthGroup, transactions, currentPayments, profileMap]);
+
+  // ── Mutations ──
   const createPayment = useMutation({
     mutationFn: async (payload: {
       statement_id: string;
@@ -210,9 +410,10 @@ export default function PaymentsPage() {
       if (error) throw error;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["invoice-payments"] });
+      queryClient.invalidateQueries({ queryKey: ["invoice-payments-current"] });
+      queryClient.invalidateQueries({ queryKey: ["invoice-payments-all"] });
       toast.success("Pagamento registrado com sucesso!");
-      setPaymentDialog({ open: false, statementId: "", totalFatura: 0, monthLabel: "" });
+      setPaymentDialog({ open: false, statementId: "", totalFatura: 0, monthLabel: "", cardName: "" });
       setPayAmount("");
       setPayNotes("");
       setPayPaidBy("");
@@ -237,7 +438,8 @@ export default function PaymentsPage() {
       if (error) throw error;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["invoice-payments"] });
+      queryClient.invalidateQueries({ queryKey: ["invoice-payments-current"] });
+      queryClient.invalidateQueries({ queryKey: ["invoice-payments-all"] });
       toast.success("Pagamento atualizado!");
       setEditingPaymentId(null);
     },
@@ -253,189 +455,29 @@ export default function PaymentsPage() {
       if (error) throw error;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["invoice-payments"] });
+      queryClient.invalidateQueries({ queryKey: ["invoice-payments-current"] });
+      queryClient.invalidateQueries({ queryKey: ["invoice-payments-all"] });
       toast.success("Pagamento removido!");
     },
     onError: (e: any) => toast.error("Erro: " + e.message),
   });
 
-  // ── Computed ──
-
-  const selectedCard = useMemo(
-    () => cards?.find((c) => c.id === selectedCardId),
-    [cards, selectedCardId]
-  );
-
-  const paymentsByStatement = useMemo(() => {
-    const map: Record<string, PaymentRow[]> = {};
-    for (const p of payments ?? []) {
-      if (!map[p.statement_id]) map[p.statement_id] = [];
-      map[p.statement_id].push(p);
-    }
-    return map;
-  }, [payments]);
-
-  const statementSummaries = useMemo(() => {
-    if (!statements) return [];
-    return statements.map((s) => {
-      const stmtPayments = paymentsByStatement[s.id] ?? [];
-      const totalPaid = stmtPayments.reduce((sum, p) => sum + Number(p.amount_paid), 0);
-      const totalFatura = Number(s.total_fatura) || 0;
-      const openBalance = Math.max(0, totalFatura - totalPaid);
-      const percentPaid = totalFatura > 0 ? Math.min(100, (totalPaid / totalFatura) * 100) : 0;
-      const status: "paid" | "partial" | "open" =
-        percentPaid >= 99.9 ? "paid" : totalPaid > 0 ? "partial" : "open";
-      return {
-        ...s,
-        totalPaid,
-        openBalance,
-        percentPaid,
-        status,
-        payments: stmtPayments,
-      };
-    });
-  }, [statements, paymentsByStatement]);
-
-  const globalSummary = useMemo(() => {
-    let totalFatura = 0;
-    let totalPaid = 0;
-    let totalOpen = 0;
-    let paidCount = 0;
-    let openCount = 0;
-    for (const s of statementSummaries) {
-      totalFatura += Number(s.total_fatura) || 0;
-      totalPaid += s.totalPaid;
-      totalOpen += s.openBalance;
-      if (s.status === "paid") paidCount++;
-      else openCount++;
-    }
-    return { totalFatura, totalPaid, totalOpen, paidCount, openCount, count: statementSummaries.length };
-  }, [statementSummaries]);
-
-  // Interest rate for simulator
-  const cardInterestRate = selectedCard?.interest_rate ? Number(selectedCard.interest_rate) : 0;
-  const effectiveRate = simRateOverride !== "" ? parseFloat(simRateOverride) || 0 : cardInterestRate;
-
-  // Simulation
-  const simulationData = useMemo(() => {
-    const principal = globalSummary.totalOpen;
-    if (principal <= 0 || effectiveRate <= 0) return [];
-    const monthlyRate = effectiveRate / 100;
-    const rows: { month: number; startBalance: number; interest: number; endBalance: number }[] = [];
-    let balance = principal;
-    for (let m = 1; m <= simMonths; m++) {
-      const interest = balance * monthlyRate;
-      const endBalance = balance + interest;
-      rows.push({ month: m, startBalance: balance, interest, endBalance });
-      balance = endBalance;
-    }
-    return rows;
-  }, [globalSummary.totalOpen, effectiveRate, simMonths]);
-
-  // ── Per-User Report Data ──
-
-  // Assignments grouped by statement → user (extracted from allTransactions which includes nested assignments)
-  const assignmentsByStatement = useMemo(() => {
-    const map: Record<string, Record<string, number>> = {};
-    for (const t of allTransactions ?? []) {
-      const type = t.type || "purchase";
-      if (type === "payment") continue;
-      const assigns = (t as any).transaction_assignments;
-      if (!assigns || assigns.length === 0) continue;
-      if (!map[t.statement_id]) map[t.statement_id] = {};
-      for (const a of assigns) {
-        const uid = a.user_id;
-        map[t.statement_id][uid] = (map[t.statement_id][uid] || 0) + Number(a.share_amount);
-      }
-    }
-    return map;
-  }, [allTransactions]);
-
-  // Total charges (net purchases + interest, excluding payments) per statement
-  // Matches TransactionsPage: totalCharges = (positive purchases - refunds) + interest
-  const chargesByStatement = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const t of allTransactions ?? []) {
-      const type = t.type || "purchase";
-      if (type === "payment") continue;
-      const amt = Number(t.amount) || 0;
-      map[t.statement_id] = (map[t.statement_id] || 0) + amt;
-    }
-    return map;
-  }, [allTransactions]);
-
-  // Payments grouped by statement → user (paid_by_user_id)
-  const paymentsByStatementUser = useMemo(() => {
-    const map: Record<string, Record<string, number>> = {};
-    for (const p of payments ?? []) {
-      const uid = p.paid_by_user_id;
-      if (!uid) continue;
-      if (!map[p.statement_id]) map[p.statement_id] = {};
-      map[p.statement_id][uid] = (map[p.statement_id][uid] || 0) + Number(p.amount_paid);
-    }
-    return map;
-  }, [payments]);
-
-  // Per-statement user report
-  const userReportByStatement = useMemo(() => {
-    if (!statements) return [];
-    return statementSummaries.map((s) => {
-      const stmtAssignments = assignmentsByStatement[s.id] || {};
-      const stmtPaymentsByUser = paymentsByStatementUser[s.id] || {};
-      const totalCharges = chargesByStatement[s.id] || 0;
-      const totalAssigned = Object.values(stmtAssignments).reduce((a, b) => a + b, 0);
-      const unassignedAmount = Math.max(0, totalCharges - totalAssigned);
-
-      // Collect all user IDs from both assignments and payments
-      const allUserIds = new Set([...Object.keys(stmtAssignments), ...Object.keys(stmtPaymentsByUser)]);
-      const users: { userId: string; name: string; assigned: number; paid: number; open: number; percentPaid: number }[] = [];
-      for (const uid of allUserIds) {
-        const assigned = stmtAssignments[uid] || 0;
-        const paid = stmtPaymentsByUser[uid] || 0;
-        const open = Math.max(0, assigned - paid);
-        const percentPaid = assigned > 0 ? Math.min(100, (paid / assigned) * 100) : (paid > 0 ? 100 : 0);
-        users.push({ userId: uid, name: profileMap[uid] || "Desconhecido", assigned, paid, open, percentPaid });
-      }
-      users.sort((a, b) => b.open - a.open);
-
-      return {
-        statementId: s.id,
-        month: s.month,
-        year: s.year,
-        monthLabel: `${MONTHS[s.month - 1]} ${s.year}`,
-        totalFatura: Number(s.total_fatura) || 0,
-        totalCharges,
-        totalAssigned,
-        unassignedAmount,
-        totalPaid: s.totalPaid,
-        openBalance: s.openBalance,
-        users,
-      };
-    });
-  }, [statementSummaries, assignmentsByStatement, paymentsByStatementUser, chargesByStatement, profileMap]);
-
-  // Global user summary (latest month only — as requested)
-  const globalUserSummary = useMemo(() => {
-    if (userReportByStatement.length === 0) return { users: [], totalUnassigned: 0, monthLabel: "" };
-    // statementSummaries is sorted by year desc, month desc — first item is latest
-    const latestReport = userReportByStatement[0];
-    const users = latestReport.users.map((u) => ({
-      ...u,
-      percentPaid: u.assigned > 0 ? Math.min(100, (u.paid / u.assigned) * 100) : 0,
-    }));
-    users.sort((a, b) => b.open - a.open);
-    return { users, totalUnassigned: latestReport.unassignedAmount, monthLabel: latestReport.monthLabel };
-  }, [userReportByStatement]);
-
   // ── Handlers ──
-
   const openPaymentDialog = useCallback(
-    (statementId: string, totalFatura: number, monthLabel: string) => {
-      setPaymentDialog({ open: true, statementId, totalFatura, monthLabel });
-      setPayAmount("");
+    (statementId: string, totalFatura: number, monthLabel: string, cardName: string, preselectedUserId?: string, suggestedAmount?: number) => {
+      setPaymentDialog({
+        open: true,
+        statementId,
+        totalFatura,
+        monthLabel,
+        cardName,
+        preselectedUserId,
+        suggestedAmount,
+      });
+      setPayAmount(suggestedAmount ? suggestedAmount.toFixed(2).replace(".", ",") : "");
       setPayDate(new Date().toISOString().slice(0, 10));
       setPayNotes("");
-      setPayPaidBy("");
+      setPayPaidBy(preselectedUserId || "");
     },
     []
   );
@@ -443,13 +485,13 @@ export default function PaymentsPage() {
   const handleSubmitPayment = useCallback(
     (e: React.FormEvent) => {
       e.preventDefault();
-      const amount = parseFloat(payAmount.replace(",", "."));
+      const amount = parseFloat(payAmount.replace(/\./g, "").replace(",", "."));
       if (isNaN(amount) || amount <= 0) {
         toast.error("Informe um valor válido");
         return;
       }
       if (!payPaidBy) {
-        toast.error("Selecione quem pagou");
+        toast.error("Selecione quem realizou o pagamento");
         return;
       }
       createPayment.mutate({
@@ -471,7 +513,7 @@ export default function PaymentsPage() {
 
   const handleSaveEdit = useCallback(() => {
     if (!editingPaymentId) return;
-    const amount = parseFloat(editAmount.replace(",", "."));
+    const amount = parseFloat(editAmount.replace(/\./g, "").replace(",", "."));
     if (isNaN(amount) || amount <= 0) {
       toast.error("Informe um valor válido");
       return;
@@ -483,15 +525,38 @@ export default function PaymentsPage() {
     });
   }, [editingPaymentId, editAmount, editNotes, updatePayment]);
 
-  // ── Status Config ──
+  // Month navigation (older / newer)
+  const currentMonthIdx = monthGroups.findIndex((g) => g.key === selectedMonthKey);
+  const canGoNewer = currentMonthIdx > 0;
+  const canGoOlder = currentMonthIdx >= 0 && currentMonthIdx < monthGroups.length - 1;
 
-  const statusConfig = {
-    paid: { label: "Quitado", cls: "bg-emerald-500/10 text-emerald-600 border-emerald-500/20", icon: CheckCircle },
-    partial: { label: "Parcial", cls: "bg-amber-500/10 text-amber-600 border-amber-500/20", icon: CircleDollarSign },
-    open: { label: "Em Aberto", cls: "bg-red-500/10 text-red-600 border-red-500/20", icon: AlertTriangle },
+  const goNewer = () => {
+    if (canGoNewer) setSelectedMonthKey(monthGroups[currentMonthIdx - 1].key);
   };
 
-  // ── Render ──
+  const goOlder = () => {
+    if (canGoOlder) setSelectedMonthKey(monthGroups[currentMonthIdx + 1].key);
+  };
+
+  // Interest Simulator calculation
+  const selectedCard = cards?.find((c) => c.id === selectedCardId);
+  const cardInterestRate = selectedCard?.interest_rate ? Number(selectedCard.interest_rate) : 0;
+  const effectiveRate = simRateOverride !== "" ? parseFloat(simRateOverride) || 0 : cardInterestRate;
+
+  const simulationData = useMemo(() => {
+    const principal = summary?.invoiceOpenBalance || 0;
+    if (principal <= 0 || effectiveRate <= 0) return [];
+    const monthlyRate = effectiveRate / 100;
+    const rows: { month: number; startBalance: number; interest: number; endBalance: number }[] = [];
+    let balance = principal;
+    for (let m = 1; m <= simMonths; m++) {
+      const interest = balance * monthlyRate;
+      const endBalance = balance + interest;
+      rows.push({ month: m, startBalance: balance, interest, endBalance });
+      balance = endBalance;
+    }
+    return rows;
+  }, [summary?.invoiceOpenBalance, effectiveRate, simMonths]);
 
   return (
     <div className="space-y-5 md:space-y-6">
@@ -499,37 +564,60 @@ export default function PaymentsPage() {
       <div>
         <h1 className="text-xl md:text-2xl font-heading font-bold">Pagamentos de Faturas</h1>
         <p className="text-muted-foreground text-sm mt-0.5">
-          Gerencie pagamentos, acompanhe saldos e simule juros
+          Acompanhe pagamentos, consulte o saldo em aberto e veja a divisão exata por pessoa
         </p>
       </div>
 
-      {/* Card Carousel Selector */}
-      <div className="space-y-3">
+      {/* ── 1. Card Selector (includes "Todos os Cartões") ── */}
+      <div className="space-y-2.5">
         <div className="flex items-center justify-between">
           <Label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-            Selecione o Cartão
+            Filtrar por Cartão
           </Label>
           {selectedCard && cardInterestRate > 0 && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              className="flex items-center gap-1.5 px-2 py-1 rounded bg-amber-500/10 border border-amber-500/20"
-            >
+            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/20">
               <Percent className="w-3 h-3 text-amber-600" />
               <span className="text-[10px] font-medium text-amber-700">
-                <span className="font-bold">{cardInterestRate.toFixed(2)}%</span> a.m.
+                Taxa: <span className="font-bold">{cardInterestRate.toFixed(2)}%</span> a.m.
               </span>
-            </motion.div>
+            </div>
           )}
         </div>
-        <div className="flex overflow-x-auto gap-3 pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 scrollbar-none snap-x">
+        <div className="flex overflow-x-auto gap-3 pb-1.5 -mx-4 px-4 sm:mx-0 sm:px-0 scrollbar-none snap-x">
+          {/* Option: Consolidado (Todos os Cartões) */}
+          <button
+            onClick={() => setSelectedCardId("all")}
+            className={`snap-center shrink-0 flex items-center gap-3 px-4 py-3 rounded-xl border text-left transition-all w-[220px] sm:w-[240px] ${
+              selectedCardId === "all"
+                ? "bg-primary/5 border-primary ring-1 ring-primary/20 shadow-sm"
+                : "bg-card border-border hover:border-primary/30 hover:bg-muted/50"
+            }`}
+          >
+            <div
+              className={`p-2 rounded-full flex-shrink-0 ${
+                selectedCardId === "all" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+              }`}
+            >
+              <Layers className="w-5 h-5" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className={`font-semibold text-sm truncate ${selectedCardId === "all" ? "text-primary" : "text-foreground"}`}>
+                Todos os Cartões
+              </p>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Visão consolidada do mês
+              </p>
+            </div>
+          </button>
+
+          {/* Individual Cards */}
           {cards?.map((c) => {
             const isSelected = selectedCardId === c.id;
             return (
               <button
                 key={c.id}
                 onClick={() => setSelectedCardId(c.id)}
-                className={`snap-center shrink-0 flex items-center gap-3 px-4 py-3 rounded-xl border text-left transition-all w-[240px] sm:w-[260px] ${
+                className={`snap-center shrink-0 flex items-center gap-3 px-4 py-3 rounded-xl border text-left transition-all w-[220px] sm:w-[240px] ${
                   isSelected
                     ? "bg-primary/5 border-primary ring-1 ring-primary/20 shadow-sm"
                     : "bg-card border-border hover:border-primary/30 hover:bg-muted/50"
@@ -543,7 +631,7 @@ export default function PaymentsPage() {
                   <CreditCard className="w-5 h-5" />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className={`font-medium text-sm truncate ${isSelected ? "text-primary" : "text-foreground"}`}>
+                  <p className={`font-semibold text-sm truncate ${isSelected ? "text-primary" : "text-foreground"}`}>
                     {c.name}
                   </p>
                   <p className="text-xs text-muted-foreground mt-0.5 font-mono">
@@ -556,747 +644,627 @@ export default function PaymentsPage() {
         </div>
       </div>
 
-      {!selectedCardId ? (
-        <Card className="shadow-card">
-          <CardContent className="p-8 md:p-12 text-center">
-            <Wallet className="w-14 h-14 text-muted-foreground/40 mx-auto mb-4" />
-            <p className="text-muted-foreground font-medium">Selecione um cartão para visualizar os pagamentos</p>
-            <p className="text-sm text-muted-foreground/60 mt-1">
-              Escolha um cartão acima para acompanhar faturas e pagamentos
-            </p>
-          </CardContent>
-        </Card>
-      ) : (
-        <>
-          {/* Hero: Global Summary */}
-          {statementSummaries.length > 0 && (
-            <div className="space-y-3 md:space-y-4">
-              <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
-                <Card className="shadow-elevated overflow-hidden border-0">
-                  <div className="gradient-primary p-5 sm:p-6 md:p-8">
-                    <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 sm:gap-4">
-                      <div>
-                        <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
-                          <div className="p-1.5 sm:p-2 rounded-full bg-white/15 backdrop-blur-sm">
-                            <Wallet className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
-                          </div>
-                          <p className="text-white/80 text-xs sm:text-sm font-medium tracking-wide uppercase">
-                            Saldo em Aberto
-                          </p>
-                        </div>
-                        <p className="text-3xl sm:text-4xl md:text-5xl font-heading font-bold text-white tracking-tight">
-                          R$ {formatBRL(globalSummary.totalOpen)}
-                        </p>
-                        <p className="text-white/60 text-xs sm:text-sm mt-1.5 sm:mt-2">
-                          Total das faturas:{" "}
-                          <span className="text-white/90 font-medium">R$ {formatBRL(globalSummary.totalFatura)}</span>
-                          {" · "}Total pago:{" "}
-                          <span className="text-white/90 font-medium">R$ {formatBRL(globalSummary.totalPaid)}</span>
-                        </p>
-                      </div>
-                      <div className="flex gap-3">
-                        <div className="bg-white/10 backdrop-blur-sm rounded-xl p-3 sm:p-4 border border-white/10 text-center">
-                          <p className="text-white/70 text-[10px] sm:text-xs font-medium uppercase tracking-wide">
-                            Quitadas
-                          </p>
-                          <p className="text-xl sm:text-2xl font-heading font-bold text-white mt-0.5">
-                            {globalSummary.paidCount}
-                          </p>
-                        </div>
-                        <div className="bg-white/10 backdrop-blur-sm rounded-xl p-3 sm:p-4 border border-white/10 text-center">
-                          <p className="text-white/70 text-[10px] sm:text-xs font-medium uppercase tracking-wide">
-                            Em Aberto
-                          </p>
-                          <p className="text-xl sm:text-2xl font-heading font-bold text-white mt-0.5">
-                            {globalSummary.openCount}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </Card>
-              </motion.div>
+      {/* ── 2. Month Selector & Quick Pills ── */}
+      {monthGroups.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-9 w-9 shrink-0"
+              disabled={!canGoOlder}
+              onClick={goOlder}
+              title="Mês Anterior"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </Button>
 
-              {/* ── Monthly History ── */}
-              <div>
-                <h2 className="text-base md:text-lg font-heading font-semibold mb-3 flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-primary" />
-                  Histórico Mês a Mês
-                </h2>
-
-                <div className="space-y-3">
-                  {statementSummaries.map((s, i) => {
-                    const sc = statusConfig[s.status];
-                    const StatusIcon = sc.icon;
-                    const totalFatura = Number(s.total_fatura) || 0;
+            <div className="flex-1 min-w-0">
+              <Select value={selectedMonthKey} onValueChange={setSelectedMonthKey}>
+                <SelectTrigger className="w-full h-10 text-center font-heading font-semibold text-base">
+                  <SelectValue placeholder="Selecione o mês da fatura" />
+                </SelectTrigger>
+                <SelectContent>
+                  {monthGroups.map((g, idx) => {
+                    const groupPaid = g.statements.reduce((sum, s) => sum + (paidTotalsByStatement[s.id] || 0), 0);
+                    const groupDoc = g.statements.reduce((sum, s) => sum + (Number(s.total_fatura) || 0), 0);
+                    const isPaid = groupDoc > 0 && groupPaid >= groupDoc - 0.01;
 
                     return (
-                      <motion.div
-                        key={s.id}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ delay: Math.min(i * 0.04, 0.3) }}
-                      >
-                        <Card className="shadow-card overflow-hidden hover:shadow-elevated transition-shadow">
-                          <CardContent className="p-0">
-                            {/* Main row */}
-                            <div className="p-4 md:p-5">
-                              <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4">
-                                {/* Month/Year */}
-                                <div className="flex items-center gap-3 flex-1 min-w-0">
-                                  <div className={`w-10 h-10 md:w-11 md:h-11 rounded-xl flex items-center justify-center shrink-0 ${
-                                    s.status === "paid"
-                                      ? "bg-emerald-500/10"
-                                      : s.status === "partial"
-                                      ? "bg-amber-500/10"
-                                      : "bg-red-500/10"
-                                  }`}>
-                                    <StatusIcon className={`w-5 h-5 ${
-                                      s.status === "paid"
-                                        ? "text-emerald-600"
-                                        : s.status === "partial"
-                                        ? "text-amber-600"
-                                        : "text-red-600"
-                                    }`} />
-                                  </div>
-                                  <div className="min-w-0">
-                                    <p className="font-heading font-semibold text-sm md:text-base">
-                                      {MONTHS[s.month - 1]} {s.year}
-                                    </p>
-                                    <p className="text-xs text-muted-foreground truncate">
-                                      {s.credit_cards?.name || "Cartão"}
-                                    </p>
-                                  </div>
-                                </div>
-
-                                {/* Values */}
-                                <div className="flex items-center gap-4 sm:gap-6 flex-wrap">
-                                  <div className="text-center sm:text-right">
-                                    <p className="text-[10px] md:text-xs text-muted-foreground uppercase tracking-wide">
-                                      Total Fatura
-                                    </p>
-                                    <p className="font-heading font-bold text-sm md:text-base">
-                                      R$ {formatBRL(totalFatura)}
-                                    </p>
-                                  </div>
-                                  <div className="text-center sm:text-right">
-                                    <p className="text-[10px] md:text-xs text-muted-foreground uppercase tracking-wide">
-                                      Pago
-                                    </p>
-                                    <p className="font-heading font-bold text-sm md:text-base text-emerald-600">
-                                      R$ {formatBRL(s.totalPaid)}
-                                    </p>
-                                  </div>
-                                  <div className="text-center sm:text-right">
-                                    <p className="text-[10px] md:text-xs text-muted-foreground uppercase tracking-wide">
-                                      Saldo
-                                    </p>
-                                    <p className={`font-heading font-bold text-sm md:text-base ${
-                                      s.openBalance > 0 ? "text-red-600" : "text-emerald-600"
-                                    }`}>
-                                      R$ {formatBRL(s.openBalance)}
-                                    </p>
-                                  </div>
-                                  <Badge
-                                    variant="outline"
-                                    className={`text-xs font-medium ${sc.cls} shrink-0`}
-                                  >
-                                    {sc.label}
-                                  </Badge>
-                                </div>
-
-                                {/* Action */}
-                                {s.status !== "paid" && (
-                                  <Button
-                                    size="sm"
-                                    className="shrink-0"
-                                    onClick={() =>
-                                      openPaymentDialog(
-                                        s.id,
-                                        totalFatura,
-                                        `${MONTHS[s.month - 1]} ${s.year}`
-                                      )
-                                    }
-                                  >
-                                    <Plus className="w-4 h-4 mr-1" />
-                                    <span className="hidden sm:inline">Registrar</span>
-                                    <span className="sm:hidden">Pagar</span>
-                                  </Button>
-                                )}
-                              </div>
-
-                              {/* Progress Bar */}
-                              <div className="mt-3">
-                                <div className="flex items-center justify-between mb-1">
-                                  <span className="text-[10px] text-muted-foreground">
-                                    {s.percentPaid.toFixed(0)}% pago
-                                  </span>
-                                  <span className="text-[10px] text-muted-foreground">
-                                    R$ {formatBRL(s.totalPaid)} / R$ {formatBRL(totalFatura)}
-                                  </span>
-                                </div>
-                                <Progress
-                                  value={s.percentPaid}
-                                  className={`h-2 ${
-                                    s.status === "paid"
-                                      ? "[&>div]:bg-emerald-500"
-                                      : s.status === "partial"
-                                      ? "[&>div]:bg-amber-500"
-                                      : "[&>div]:bg-red-400"
-                                  }`}
-                                />
-                              </div>
-                            </div>
-
-                            {/* Payment entries */}
-                            {s.payments.length > 0 && (
-                              <div className="border-t border-border bg-muted/20">
-                                <div className="px-4 py-2">
-                                  <p className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide flex items-center gap-1">
-                                    <FileText className="w-3 h-3" />
-                                    Pagamentos registrados ({s.payments.length})
-                                  </p>
-                                </div>
-                                <div className="divide-y divide-border/50">
-                                  {s.payments.map((p) => (
-                                    <div key={p.id} className="px-4 py-2.5 flex items-center gap-3">
-                                      {editingPaymentId === p.id ? (
-                                        // Editing mode
-                                        <div className="flex-1 flex flex-col sm:flex-row gap-2">
-                                          <Input
-                                            value={editAmount}
-                                            onChange={(e) => setEditAmount(e.target.value)}
-                                            className="h-8 w-32 text-sm"
-                                            placeholder="Valor"
-                                            autoFocus
-                                          />
-                                          <Input
-                                            value={editNotes}
-                                            onChange={(e) => setEditNotes(e.target.value)}
-                                            className="h-8 flex-1 text-sm"
-                                            placeholder="Notas (opcional)"
-                                            onKeyDown={(e) => {
-                                              if (e.key === "Enter") handleSaveEdit();
-                                              if (e.key === "Escape") setEditingPaymentId(null);
-                                            }}
-                                          />
-                                          <div className="flex gap-1">
-                                            <Button
-                                              size="icon"
-                                              variant="ghost"
-                                              className="h-8 w-8 text-primary"
-                                              onClick={handleSaveEdit}
-                                            >
-                                              <CheckCircle className="w-4 h-4" />
-                                            </Button>
-                                            <Button
-                                              size="icon"
-                                              variant="ghost"
-                                              className="h-8 w-8 text-muted-foreground"
-                                              onClick={() => setEditingPaymentId(null)}
-                                            >
-                                              <X className="w-4 h-4" />
-                                            </Button>
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        // View mode
-                                        <>
-                                          {p.paid_by_user_id && profileMap[p.paid_by_user_id] ? (
-                                            <div className={`w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${(userColorMap[p.paid_by_user_id] || USER_COLORS[0]).bg} ${(userColorMap[p.paid_by_user_id] || USER_COLORS[0]).text}`}>
-                                              {getInitials(profileMap[p.paid_by_user_id])}
-                                            </div>
-                                          ) : (
-                                            <div className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                                          )}
-                                          <div className="flex-1 min-w-0">
-                                            <div className="flex items-center gap-2 flex-wrap">
-                                              <span className="font-heading font-semibold text-sm text-emerald-600">
-                                                R$ {formatBRL(Number(p.amount_paid))}
-                                              </span>
-                                              {p.paid_by_user_id && profileMap[p.paid_by_user_id] && (
-                                                <span className={`text-xs font-medium ${(userColorMap[p.paid_by_user_id] || USER_COLORS[0]).text}`}>
-                                                  {profileMap[p.paid_by_user_id].split(" ")[0]}
-                                                </span>
-                                              )}
-                                              {p.payment_date && (
-                                                <span className="text-xs text-muted-foreground">
-                                                  em {new Date(p.payment_date + "T00:00:00").toLocaleDateString("pt-BR")}
-                                                </span>
-                                              )}
-                                            </div>
-                                            {p.notes && (
-                                              <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1">
-                                                <StickyNote className="w-3 h-3 shrink-0" />
-                                                <span className="truncate">{p.notes}</span>
-                                              </p>
-                                            )}
-                                          </div>
-                                          <div className="flex gap-0.5">
-                                              <Button
-                                                size="icon"
-                                                variant="ghost"
-                                                className="h-7 w-7"
-                                                onClick={() => startEditing(p)}
-                                              >
-                                                <Pencil className="w-3.5 h-3.5 text-primary" />
-                                              </Button>
-                                              <Button
-                                                size="icon"
-                                                variant="ghost"
-                                                className="h-7 w-7"
-                                                onClick={() => {
-                                                  if (confirm("Remover este pagamento?"))
-                                                    deletePayment.mutate(p.id);
-                                                }}
-                                              >
-                                                <Trash2 className="w-3.5 h-3.5 text-destructive" />
-                                              </Button>
-                                            </div>
-                                        </>
-                                      )}
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </CardContent>
-                        </Card>
-                      </motion.div>
+                      <SelectItem key={g.key} value={g.key} className="text-sm font-medium">
+                        <span className="flex items-center gap-2">
+                          <span>{g.label}</span>
+                          {idx === 0 && (
+                            <span className="text-[10px] bg-primary/15 text-primary px-1.5 py-0.2 rounded font-bold uppercase">
+                              Mais Recente
+                            </span>
+                          )}
+                          {isPaid && (
+                            <span className="text-[10px] text-emerald-600 font-bold">
+                              ✓ Quitado
+                            </span>
+                          )}
+                        </span>
+                      </SelectItem>
                     );
                   })}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-9 w-9 shrink-0"
+              disabled={!canGoNewer}
+              onClick={goNewer}
+              title="Próximo Mês"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </Button>
+          </div>
+
+          {/* Month Quick Pills */}
+          <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide -mx-4 px-4 md:mx-0 md:px-0">
+            {monthGroups.map((g, idx) => {
+              const isSelected = selectedMonthKey === g.key;
+              const groupPaid = g.statements.reduce((sum, s) => sum + (paidTotalsByStatement[s.id] || 0), 0);
+              const groupDoc = g.statements.reduce((sum, s) => sum + (Number(s.total_fatura) || 0), 0);
+              const isPaid = groupDoc > 0 && groupPaid >= groupDoc - 0.01;
+
+              return (
+                <button
+                  key={g.key}
+                  onClick={() => setSelectedMonthKey(g.key)}
+                  className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium border transition-all ${
+                    isSelected
+                      ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
+                      : isPaid
+                        ? "border-emerald-300/50 bg-emerald-500/5 text-emerald-600 hover:bg-emerald-500/10"
+                        : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
+                  }`}
+                >
+                  <span>{MONTHS_SHORT[g.month - 1]}/{g.year}</span>
+                  {idx === 0 && (
+                    <span className="text-[9px] font-bold uppercase tracking-wide rounded-full px-1 py-0.2 bg-primary/15 text-primary">
+                      Último
+                    </span>
+                  )}
+                  {isPaid && <CheckCircle className="w-3 h-3 text-emerald-500" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── 3. Content Area ── */}
+      {isLoadingStatements || isLoadingTxs ? (
+        <div className="p-12 text-center text-muted-foreground">
+          <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+          <p className="text-sm">Carregando lançamentos e pagamentos da fatura...</p>
+        </div>
+      ) : summary ? (
+        <div className="space-y-4">
+          {/* Hero: Balance Summary */}
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} key={selectedMonthKey}>
+            <Card className="shadow-elevated overflow-hidden border-0">
+              <div className="gradient-primary p-5 sm:p-6 md:p-8">
+                <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 sm:gap-4">
+                  <div>
+                    <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
+                      <div className="p-1.5 sm:p-2 rounded-full bg-white/15 backdrop-blur-sm">
+                        <Wallet className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
+                      </div>
+                      <p className="text-white/80 text-xs sm:text-sm font-medium tracking-wide uppercase">
+                        Saldo em Aberto — {summary.monthLabel}
+                        {selectedCardId !== "all" && selectedCard && ` (${selectedCard.name})`}
+                      </p>
+                    </div>
+                    <p className="text-3xl sm:text-4xl md:text-5xl font-heading font-bold text-white tracking-tight">
+                      R$ {formatBRL(summary.invoiceOpenBalance)}
+                    </p>
+                    <p className="text-white/70 text-xs sm:text-sm mt-1.5 sm:mt-2">
+                      Total da Fatura:{" "}
+                      <span className="text-white font-semibold">R$ {formatBRL(summary.invoiceTotal)}</span>
+                      {" · "}Total Pago:{" "}
+                      <span className="text-white font-semibold">R$ {formatBRL(summary.totalPaid)}</span>
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 sm:gap-3">
+                    {summary.invoiceOpenBalance > 0 && summary.statements.length > 0 && (
+                      <Button
+                        size="sm"
+                        className="bg-white text-primary hover:bg-white/90 font-semibold shadow-sm"
+                        onClick={() => {
+                          const primaryStmt = summary.statements[0];
+                          openPaymentDialog(
+                            primaryStmt.id,
+                            primaryStmt.total_fatura || summary.invoiceTotal,
+                            summary.monthLabel,
+                            primaryStmt.credit_cards?.name || "Cartão"
+                          );
+                        }}
+                      >
+                        <Plus className="w-4 h-4 mr-1.5" />
+                        Registrar Pagamento
+                      </Button>
+                    )}
+                    <div className="bg-white/10 backdrop-blur-sm rounded-xl px-3.5 py-2 border border-white/10 text-center flex flex-col justify-center">
+                      <p className="text-white/70 text-[10px] uppercase font-medium">Situação</p>
+                      <p className="text-sm font-bold text-white mt-0.5">
+                        {summary.invoiceOpenBalance <= 0 ? "Quitada" : `${summary.percentPaid.toFixed(0)}% Pago`}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Progress Bar in Hero */}
+                <div className="mt-4 pt-3 border-t border-white/15">
+                  <div className="flex justify-between text-[11px] text-white/80 mb-1 font-medium">
+                    <span>Progresso de Pagamento da Fatura</span>
+                    <span>
+                      R$ {formatBRL(summary.totalPaid)} / R$ {formatBRL(summary.invoiceTotal)}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-white/20 overflow-hidden">
+                    <div
+                      className="h-full bg-white rounded-full transition-all duration-500"
+                      style={{ width: `${summary.percentPaid}%` }}
+                    />
+                  </div>
                 </div>
               </div>
+            </Card>
+          </motion.div>
 
-              {/* ── Interest Simulator ── */}
-              {globalSummary.totalOpen > 0 && (
-                <motion.div
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: 0.3 }}
-                >
-                  <Card className="shadow-card overflow-hidden">
-                    <CardHeader className="pb-3">
-                      <CardTitle className="font-heading text-base md:text-lg flex items-center gap-2">
-                        <Calculator className="w-5 h-5 text-amber-600" />
-                        Simulador de Juros
-                        {cardInterestRate > 0 && (
-                          <Badge variant="outline" className="ml-1 text-[10px] bg-amber-500/10 text-amber-600 border-amber-500/20 font-normal">
-                            Taxa do cartão: {cardInterestRate.toFixed(2)}% a.m.
-                          </Badge>
-                        )}
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-5">
-                      {/* Controls */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        <div className="space-y-1.5">
-                          <Label className="text-xs text-muted-foreground">Valor em Aberto</Label>
-                          <div className="h-10 flex items-center px-3 rounded-md border border-border bg-muted/30 text-sm font-heading font-semibold">
-                            R$ {formatBRL(globalSummary.totalOpen)}
-                          </div>
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label className="text-xs text-muted-foreground">
-                            Taxa de Juros Mensal (%)
-                            {cardInterestRate > 0 && simRateOverride === "" && (
-                              <span className="text-amber-600 ml-1">(auto)</span>
-                            )}
-                          </Label>
-                          <Input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            max="99"
-                            placeholder={cardInterestRate > 0 ? cardInterestRate.toFixed(2) : "Ex: 14.90"}
-                            value={simRateOverride}
-                            onChange={(e) => setSimRateOverride(e.target.value)}
-                            className="h-10"
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label className="text-xs text-muted-foreground">
-                            Projeção: {simMonths} {simMonths === 1 ? "mês" : "meses"}
-                          </Label>
-                          <Slider
-                            value={[simMonths]}
-                            onValueChange={([v]) => setSimMonths(v)}
-                            min={1}
-                            max={12}
-                            step={1}
-                            className="mt-3"
-                          />
-                        </div>
-                      </div>
-
-                      {effectiveRate <= 0 ? (
-                        <div className="p-4 rounded-lg bg-muted/50 text-center">
-                          <p className="text-sm text-muted-foreground">
-                            Informe a taxa de juros mensal para visualizar a projeção
-                          </p>
-                        </div>
+          {/* ── 4. SALDO POR PESSOA (VALORES ATRIBUÍDOS EXATOS) ── */}
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}>
+            <Card className="shadow-card overflow-hidden">
+              <CardHeader className="pb-3 border-b border-border/50 bg-muted/20">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <CardTitle className="font-heading text-base md:text-lg flex items-center gap-2">
+                      <Users className="w-5 h-5 text-primary" />
+                      Saldo por Pessoa na Fatura
+                    </CardTitle>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Valores atribuídos por pessoa a partir dos lançamentos da fatura, valores pagos e o que ainda falta pagar
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="text-xs font-normal">
+                      {summary.monthLabel}
+                    </Badge>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-border bg-muted/30">
+                        <th className="text-left py-2.5 px-4 text-xs font-semibold text-muted-foreground">Pessoa</th>
+                        <th className="text-right py-2.5 px-4 text-xs font-semibold text-muted-foreground">Valor Atribuído</th>
+                        <th className="text-right py-2.5 px-4 text-xs font-semibold text-muted-foreground">Total Pago</th>
+                        <th className="text-right py-2.5 px-4 text-xs font-semibold text-muted-foreground">Falta Pagar (Aberto)</th>
+                        <th className="text-center py-2.5 px-4 text-xs font-semibold text-muted-foreground w-28">Status</th>
+                        <th className="text-right py-2.5 px-4 text-xs font-semibold text-muted-foreground w-28">Ação</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {/* Individual Users List */}
+                      {summary.users.length > 0 ? (
+                        summary.users.map((u) => {
+                          const colors = userColorMap[u.userId] || USER_COLORS[0];
+                          const isPaid = u.open <= 0.01;
+                          return (
+                            <tr key={u.userId} className="border-b border-border/50 last:border-0 hover:bg-muted/20 transition-colors">
+                              <td className="py-3 px-4">
+                                <div className="flex items-center gap-2.5">
+                                  <div className={`w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-bold ${colors.bg} ${colors.text} ring-2 ${colors.ring}`}>
+                                    {getInitials(u.name)}
+                                  </div>
+                                  <div>
+                                    <p className="font-semibold text-sm leading-tight">{u.name}</p>
+                                    <p className="text-[11px] text-muted-foreground">
+                                      {u.txCount} lançamento{u.txCount !== 1 ? "s" : ""}
+                                    </p>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-right font-medium">
+                                R$ {formatBRL(u.assigned)}
+                              </td>
+                              <td className="py-3 px-4 text-right text-emerald-600 font-medium">
+                                R$ {formatBRL(u.paid)}
+                              </td>
+                              <td className={`py-3 px-4 text-right font-heading font-bold text-base ${isPaid ? "text-emerald-600" : "text-destructive"}`}>
+                                {isPaid ? "R$ 0,00" : `R$ ${formatBRL(u.open)}`}
+                              </td>
+                              <td className="py-3 px-4 text-center">
+                                {isPaid ? (
+                                  <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600 border-emerald-500/20 font-medium">
+                                    ✓ Quitado
+                                  </Badge>
+                                ) : u.paid > 0 ? (
+                                  <Badge variant="outline" className="text-[10px] bg-amber-500/10 text-amber-600 border-amber-500/20 font-medium">
+                                    Parcial
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="outline" className="text-[10px] bg-red-500/10 text-red-600 border-red-500/20 font-medium">
+                                    Pendente
+                                  </Badge>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                {!isPaid && summary.statements.length > 0 && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-xs border-primary/40 text-primary hover:bg-primary/10"
+                                    onClick={() => {
+                                      const primaryStmt = summary.statements[0];
+                                      openPaymentDialog(
+                                        primaryStmt.id,
+                                        primaryStmt.total_fatura || summary.invoiceTotal,
+                                        summary.monthLabel,
+                                        primaryStmt.credit_cards?.name || "Cartão",
+                                        u.userId,
+                                        u.open
+                                      );
+                                    }}
+                                  >
+                                    Pagar Parte
+                                  </Button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
                       ) : (
-                        <>
-                          {/* Warning alert */}
-                          {simulationData.length > 0 && (
-                            <div className="flex items-start gap-2 p-3 rounded-lg bg-red-500/5 border border-red-500/15">
-                              <AlertTriangle className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-muted-foreground text-sm">
+                            Nenhum lançamento com usuário atribuído nesta fatura.
+                          </td>
+                        </tr>
+                      )}
+
+                      {/* Subtotal of Assigned Users (Exact Match with what was filled by name) */}
+                      {summary.users.length > 0 && (
+                        <tr className="bg-muted/40 font-semibold border-t-2 border-border/80">
+                          <td className="py-2.5 px-4 text-xs font-bold text-foreground uppercase tracking-wide">
+                            Subtotal Atribuído (Soma dos Nomes)
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-bold text-sm text-primary">
+                            R$ {formatBRL(summary.assignedTotal)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-bold text-sm text-emerald-600">
+                            R$ {formatBRL(summary.usersTotalPaid)}
+                          </td>
+                          <td className={`py-2.5 px-4 text-right font-bold text-sm ${summary.usersTotalOpen > 0.01 ? "text-destructive" : "text-emerald-600"}`}>
+                            R$ {formatBRL(summary.usersTotalOpen)}
+                          </td>
+                          <td colSpan={2} className="py-2.5 px-4 text-center text-[11px] text-muted-foreground">
+                            Soma do que foi preenchido por nome
+                          </td>
+                        </tr>
+                      )}
+
+                      {/* Unassigned row (if any charges exist without assignment) */}
+                      {summary.unassignedAmount > 0.01 && (
+                        <tr className="bg-amber-500/10 font-semibold border-t border-amber-500/20">
+                          <td className="py-2.5 px-4">
+                            <div className="flex items-center gap-2">
+                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                               <div>
-                                <p className="text-xs font-medium text-red-600">
-                                  Em {simMonths} {simMonths === 1 ? "mês" : "meses"} o saldo chegará a{" "}
-                                  <span className="font-bold">
-                                    R$ {formatBRL(simulationData[simulationData.length - 1].endBalance)}
-                                  </span>
-                                </p>
-                                <p className="text-[10px] text-red-500/80 mt-0.5">
-                                  Juros acumulados: R${" "}
-                                  {formatBRL(
-                                    simulationData.reduce((sum, r) => sum + r.interest, 0)
-                                  )}
-                                </p>
+                                <p className="font-semibold text-xs text-amber-800 uppercase tracking-wide">Sem Atribuição (Pendente de Divisão)</p>
+                                <p className="text-[11px] text-amber-700 font-normal">Lançamentos da fatura ainda não atribuídos a ninguém</p>
                               </div>
                             </div>
-                          )}
+                          </td>
+                          <td className="py-2.5 px-4 text-right text-amber-800 font-bold text-sm">
+                            R$ {formatBRL(summary.unassignedAmount)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right text-muted-foreground text-sm">—</td>
+                          <td className="py-2.5 px-4 text-right font-heading font-bold text-sm text-amber-800">
+                            R$ {formatBRL(summary.unassignedAmount)}
+                          </td>
+                          <td className="py-2.5 px-4 text-center">
+                            <Badge variant="outline" className="text-[10px] bg-amber-500/20 text-amber-800 border-amber-500/30">
+                              Sem dono
+                            </Badge>
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 text-xs text-amber-800 hover:bg-amber-500/20 font-medium"
+                              onClick={() => window.location.href = "/transacoes"}
+                            >
+                              Ir atribuir
+                            </Button>
+                          </td>
+                        </tr>
+                      )}
 
-                          {/* Projection Table */}
-                          <div className="overflow-x-auto -mx-6 px-6">
-                            <table className="w-full text-sm">
-                              <thead>
-                                <tr className="border-b border-border">
-                                  <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">Mês</th>
-                                  <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Saldo Inicial</th>
-                                  <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Juros ({effectiveRate.toFixed(2)}%)</th>
-                                  <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Saldo Final</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {simulationData.map((row) => {
-                                  const excessRatio = row.endBalance / globalSummary.totalOpen;
-                                  const isHighlight = excessRatio >= 1.5;
-                                  return (
-                                    <motion.tr
-                                      key={row.month}
-                                      initial={{ opacity: 0 }}
-                                      animate={{ opacity: 1 }}
-                                      transition={{ delay: row.month * 0.03 }}
-                                      className={`border-b border-border/50 last:border-0 ${
-                                        isHighlight ? "bg-red-500/5" : ""
-                                      }`}
-                                    >
-                                      <td className="py-2 px-3 font-medium">{row.month}º</td>
-                                      <td className="py-2 px-3 text-right text-muted-foreground">
-                                        R$ {formatBRL(row.startBalance)}
-                                      </td>
-                                      <td className="py-2 px-3 text-right text-red-600 font-medium">
-                                        + R$ {formatBRL(row.interest)}
-                                      </td>
-                                      <td className={`py-2 px-3 text-right font-heading font-bold ${
-                                        isHighlight ? "text-red-600" : ""
-                                      }`}>
-                                        R$ {formatBRL(row.endBalance)}
-                                      </td>
-                                    </motion.tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
+                      {/* Total Geral da Fatura */}
+                      <tr className="bg-muted/80 font-bold border-t-2 border-primary/30 text-foreground">
+                        <td className="py-3 px-4 font-heading text-sm">
+                          Total Geral da Fatura
+                        </td>
+                        <td className="py-3 px-4 text-right font-heading text-sm font-bold text-foreground">
+                          R$ {formatBRL(summary.invoiceTotal)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-heading text-sm font-bold text-emerald-600">
+                          R$ {formatBRL(summary.totalPaid)}
+                        </td>
+                        <td className={`py-3 px-4 text-right font-heading font-bold text-base ${summary.invoiceOpenBalance > 0.01 ? "text-destructive" : "text-emerald-600"}`}>
+                          R$ {formatBRL(summary.invoiceOpenBalance)}
+                        </td>
+                        <td colSpan={2} className="py-3 px-4 text-center text-xs text-muted-foreground font-medium">
+                          {summary.invoiceOpenBalance <= 0.01 ? "✓ Totalmente Quitado" : "Restam valores a pagar"}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </CardContent>
+            </Card>
+          </motion.div>
 
-                          {/* Visual bar chart */}
-                          <div className="space-y-2">
-                            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                              Evolução do Saldo
-                            </p>
-                            <div className="space-y-1.5">
-                              {simulationData.map((row) => {
-                                const maxBalance = simulationData[simulationData.length - 1].endBalance;
-                                const widthPercent = maxBalance > 0 ? (row.endBalance / maxBalance) * 100 : 0;
-                                const excessRatio = row.endBalance / globalSummary.totalOpen;
-                                return (
-                                  <div key={row.month} className="flex items-center gap-2">
-                                    <span className="text-[10px] text-muted-foreground w-6 text-right shrink-0">
-                                      {row.month}º
-                                    </span>
-                                    <div className="flex-1 h-5 bg-muted/30 rounded-full overflow-hidden relative">
-                                      <motion.div
-                                        initial={{ width: 0 }}
-                                        animate={{ width: `${widthPercent}%` }}
-                                        transition={{ delay: row.month * 0.05, duration: 0.4 }}
-                                        className={`h-full rounded-full ${
-                                          excessRatio >= 2
-                                            ? "bg-gradient-to-r from-red-500 to-red-600"
-                                            : excessRatio >= 1.5
-                                            ? "bg-gradient-to-r from-amber-500 to-red-500"
-                                            : "bg-gradient-to-r from-amber-400 to-amber-500"
-                                        }`}
-                                      />
-                                    </div>
-                                    <span className="text-[10px] font-medium w-24 text-right shrink-0">
-                                      R$ {formatBRL(row.endBalance)}
-                                    </span>
-                                  </div>
-                                );
-                              })}
+          {/* ── 5. Pagamentos Registrados ── */}
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }}>
+            <Card className="shadow-card overflow-hidden">
+              <CardHeader className="pb-3 border-b border-border/50 flex flex-row items-center justify-between">
+                <div>
+                  <CardTitle className="font-heading text-base md:text-lg flex items-center gap-2">
+                    <FileText className="w-5 h-5 text-primary" />
+                    Histórico de Pagamentos — {summary.monthLabel}
+                  </CardTitle>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {summary.payments.length} pagamento{summary.payments.length !== 1 ? "s" : ""} registrado{summary.payments.length !== 1 ? "s" : ""}
+                  </p>
+                </div>
+                {summary.statements.length > 0 && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      const primaryStmt = summary.statements[0];
+                      openPaymentDialog(
+                        primaryStmt.id,
+                        primaryStmt.total_fatura || summary.invoiceTotal,
+                        summary.monthLabel,
+                        primaryStmt.credit_cards?.name || "Cartão"
+                      );
+                    }}
+                  >
+                    <Plus className="w-4 h-4 mr-1" />
+                    Novo Pagamento
+                  </Button>
+                )}
+              </CardHeader>
+              <CardContent className="p-0">
+                {summary.payments.length > 0 ? (
+                  <div className="divide-y divide-border/50">
+                    {summary.payments.map((p) => (
+                      <div key={p.id} className="p-4 flex items-center gap-3">
+                        {editingPaymentId === p.id ? (
+                          <div className="flex-1 flex flex-col sm:flex-row gap-2">
+                            <Input
+                              value={editAmount}
+                              onChange={(e) => setEditAmount(e.target.value)}
+                              className="h-8 w-32 text-sm"
+                              placeholder="Valor"
+                              autoFocus
+                            />
+                            <Input
+                              value={editNotes}
+                              onChange={(e) => setEditNotes(e.target.value)}
+                              className="h-8 flex-1 text-sm"
+                              placeholder="Notas (opcional)"
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") handleSaveEdit();
+                                if (e.key === "Escape") setEditingPaymentId(null);
+                              }}
+                            />
+                            <div className="flex gap-1">
+                              <Button size="icon" variant="ghost" className="h-8 w-8 text-primary" onClick={handleSaveEdit}>
+                                <CheckCircle className="w-4 h-4" />
+                              </Button>
+                              <Button size="icon" variant="ghost" className="h-8 w-8 text-muted-foreground" onClick={() => setEditingPaymentId(null)}>
+                                <X className="w-4 h-4" />
+                              </Button>
                             </div>
                           </div>
-                        </>
-                      )}
-                    </CardContent>
-                  </Card>
-                </motion.div>
-              )}
-            </div>
-          )}
+                        ) : (
+                          <>
+                            <div className={`w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${(p.paid_by_user_id && userColorMap[p.paid_by_user_id] ? userColorMap[p.paid_by_user_id].bg : "bg-emerald-500/15")} ${(p.paid_by_user_id && userColorMap[p.paid_by_user_id] ? userColorMap[p.paid_by_user_id].text : "text-emerald-600")}`}>
+                              {p.paid_by_user_id && profileMap[p.paid_by_user_id]
+                                ? getInitials(profileMap[p.paid_by_user_id])
+                                : <CircleDollarSign className="w-4 h-4" />}
+                            </div>
 
-          {/* ── Per-User Balance Report ── */}
-          {statementSummaries.length > 0 && (globalUserSummary.users.length > 0 || globalUserSummary.totalUnassigned > 0) && (
-            <motion.div
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.35 }}
-            >
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-heading font-bold text-base text-emerald-600">
+                                  R$ {formatBRL(Number(p.amount_paid))}
+                                </span>
+                                {p.paid_by_user_id && profileMap[p.paid_by_user_id] && (
+                                  <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-muted">
+                                    Pago por: {profileMap[p.paid_by_user_id]}
+                                  </span>
+                                )}
+                                {p.payment_date && (
+                                  <span className="text-xs text-muted-foreground">
+                                    em {new Date(p.payment_date + "T00:00:00").toLocaleDateString("pt-BR")}
+                                  </span>
+                                )}
+                              </div>
+                              {p.notes && (
+                                <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1">
+                                  <StickyNote className="w-3 h-3 shrink-0" />
+                                  <span>{p.notes}</span>
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex gap-1 shrink-0">
+                              <Button size="icon" variant="ghost" className="h-8 w-8 text-muted-foreground hover:text-primary" onClick={() => startEditing(p)}>
+                                <Pencil className="w-3.5 h-3.5" />
+                              </Button>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                                onClick={() => {
+                                  if (confirm("Remover este pagamento registrado?")) {
+                                    deletePayment.mutate(p.id);
+                                  }
+                                }}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </Button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-8 text-center text-muted-foreground">
+                    <Receipt className="w-10 h-10 text-muted-foreground/30 mx-auto mb-2" />
+                    <p className="text-sm">Nenhum pagamento registrado ainda para a fatura de {summary.monthLabel}.</p>
+                    <p className="text-xs text-muted-foreground/70 mt-1">
+                      Clique em "Novo Pagamento" para registrar a liquidação total ou parcial por pessoa.
+                    </p>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          {/* ── 6. Simulador de Juros ── */}
+          {summary.invoiceOpenBalance > 0 && (
+            <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}>
               <Card className="shadow-card overflow-hidden">
-                <CardHeader className="pb-3">
+                <CardHeader className="pb-3 border-b border-border/50">
                   <CardTitle className="font-heading text-base md:text-lg flex items-center gap-2">
-                    <Users className="w-5 h-5 text-primary" />
-                    Saldo Aberto por Usuário
+                    <Calculator className="w-5 h-5 text-amber-600" />
+                    Simulador de Juros para Saldo em Aberto
+                    {cardInterestRate > 0 && (
+                      <Badge variant="outline" className="ml-1 text-[10px] bg-amber-500/10 text-amber-600 border-amber-500/20 font-normal">
+                        Taxa do cartão: {cardInterestRate.toFixed(2)}% a.m.
+                      </Badge>
+                    )}
                   </CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-6">
+                <CardContent className="space-y-4 pt-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-muted-foreground">Valor em Aberto (Base)</Label>
+                      <div className="h-10 flex items-center px-3 rounded-md border border-border bg-muted/30 text-sm font-heading font-semibold text-destructive">
+                        R$ {formatBRL(summary.invoiceOpenBalance)}
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-muted-foreground">
+                        Taxa de Juros Mensal (%)
+                        {cardInterestRate > 0 && simRateOverride === "" && (
+                          <span className="text-amber-600 ml-1">(automática)</span>
+                        )}
+                      </Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="99"
+                        placeholder={cardInterestRate > 0 ? cardInterestRate.toFixed(2) : "Ex: 14.90"}
+                        value={simRateOverride}
+                        onChange={(e) => setSimRateOverride(e.target.value)}
+                        className="h-10"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-muted-foreground">
+                        Prazo de Simulação: {simMonths} {simMonths === 1 ? "mês" : "meses"}
+                      </Label>
+                      <Slider
+                        value={[simMonths]}
+                        onValueChange={([v]) => setSimMonths(v)}
+                        min={1}
+                        max={12}
+                        step={1}
+                        className="mt-3"
+                      />
+                    </div>
+                  </div>
 
-                  {/* Global User Summary Table */}
-                  {globalUserSummary.users.length > 0 && (
-                    <div>
-                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-3 flex items-center gap-1">
-                        <TrendingUp className="w-3 h-3" />
-                        Resumo — {globalUserSummary.monthLabel || "Último Mês"}
-                      </p>
-                      <div className="overflow-x-auto -mx-6 px-6">
-                        <table className="w-full text-sm">
-                          <thead>
-                            <tr className="border-b border-border">
-                              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">Usuário</th>
-                              <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Atribuído</th>
-                              <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Pago</th>
-                              <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Em Aberto</th>
-                              {effectiveRate > 0 && (
-                                <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Juros 1 mês</th>
-                              )}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {globalUserSummary.users.map((u) => {
-                              const colors = userColorMap[u.userId] || USER_COLORS[0];
-                              const interestNextMonth = effectiveRate > 0 ? u.open * (effectiveRate / 100) : 0;
-                              return (
-                                <tr key={u.userId} className="border-b border-border/50 last:border-0">
-                                  <td className="py-2 px-3">
-                                    <div className="flex items-center gap-2">
-                                      <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[9px] font-bold ${colors.bg} ${colors.text}`}>
-                                        {getInitials(u.name)}
-                                      </div>
-                                      <span className="font-medium text-sm">{u.name}</span>
-                                    </div>
-                                  </td>
-                                  <td className="py-2 px-3 text-right text-muted-foreground">R$ {formatBRL(u.assigned)}</td>
-                                  <td className="py-2 px-3 text-right text-emerald-600 font-medium">R$ {formatBRL(u.paid)}</td>
-                                  <td className={`py-2 px-3 text-right font-heading font-bold ${u.open > 0 ? "text-red-600" : "text-emerald-600"}`}>
-                                    {u.open > 0 ? `R$ ${formatBRL(u.open)}` : "✅ Quitado"}
-                                  </td>
-                                  {effectiveRate > 0 && (
-                                    <td className="py-2 px-3 text-right text-red-500 text-xs">
-                                      {u.open > 0 ? `+R$ ${formatBRL(interestNextMonth)}` : "—"}
-                                    </td>
-                                  )}
-                                </tr>
-                              );
-                            })}
-                            {globalUserSummary.totalUnassigned > 0.01 && (
-                              <tr className="border-b border-border/50 bg-amber-500/5">
-                                <td className="py-2 px-3">
-                                  <div className="flex items-center gap-2">
-                                    <div className="w-6 h-6 rounded-full flex items-center justify-center text-[9px] font-bold bg-amber-500/15 text-amber-600">
-                                      <AlertTriangle className="w-3 h-3" />
-                                    </div>
-                                    <span className="font-medium text-sm text-amber-700">Sem Atribuição</span>
-                                  </div>
-                                </td>
-                                <td className="py-2 px-3 text-right text-amber-600 font-medium">R$ {formatBRL(globalUserSummary.totalUnassigned)}</td>
-                                <td className="py-2 px-3 text-right text-muted-foreground">—</td>
-                                <td className="py-2 px-3 text-right font-heading font-bold text-amber-600">R$ {formatBRL(globalUserSummary.totalUnassigned)}</td>
-                                {effectiveRate > 0 && (
-                                  <td className="py-2 px-3 text-right text-red-500 text-xs">
-                                    +R$ {formatBRL(globalUserSummary.totalUnassigned * (effectiveRate / 100))}
-                                  </td>
-                                )}
-                              </tr>
-                            )}
-                          </tbody>
-                        </table>
+                  {effectiveRate > 0 && simulationData.length > 0 && (
+                    <div className="p-3 rounded-lg bg-red-500/5 border border-red-500/15 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
+                      <div>
+                        <p className="text-xs font-medium text-red-700">
+                          Se não for quitado, em {simMonths} {simMonths === 1 ? "mês" : "meses"} o saldo atingirá{" "}
+                          <span className="font-bold">
+                            R$ {formatBRL(simulationData[simulationData.length - 1].endBalance)}
+                          </span>
+                        </p>
+                        <p className="text-[10px] text-red-600/80 mt-0.5">
+                          Juros compostos acumulados: R${" "}
+                          {formatBRL(simulationData.reduce((sum, r) => sum + r.interest, 0))}
+                        </p>
                       </div>
                     </div>
                   )}
-
-                  {/* Month-by-Month Breakdown */}
-                  <div className="space-y-4">
-                    <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide flex items-center gap-1">
-                      <Calendar className="w-3 h-3" />
-                      Detalhamento Mês a Mês
-                    </p>
-
-                    {userReportByStatement.map((report, ri) => (
-                      <motion.div
-                        key={report.statementId}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ delay: Math.min(ri * 0.05, 0.3) }}
-                        className="rounded-xl border border-border overflow-hidden"
-                      >
-                        {/* Month header */}
-                        <div className="p-3 md:p-4 bg-muted/30 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                          <div>
-                            <p className="font-heading font-semibold text-sm md:text-base">{report.monthLabel}</p>
-                            <p className="text-xs text-muted-foreground">
-                              Fatura: R$ {formatBRL(report.totalFatura)} · Atribuído: R$ {formatBRL(report.totalAssigned)} · Pago: R$ {formatBRL(report.totalPaid)}
-                            </p>
-                          </div>
-                          <Badge
-                            variant="outline"
-                            className={`text-xs font-medium shrink-0 ${
-                              report.openBalance <= 0
-                                ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
-                                : "bg-red-500/10 text-red-600 border-red-500/20"
-                            }`}
-                          >
-                            {report.openBalance <= 0 ? "Quitado" : `R$ ${formatBRL(report.openBalance)} em aberto`}
-                          </Badge>
-                        </div>
-
-                        {/* Unassigned alert */}
-                        {report.unassignedAmount > 0.01 && (
-                          <div className="mx-3 md:mx-4 mt-2 mb-1 flex items-start gap-2 p-2.5 rounded-lg bg-amber-500/8 border border-amber-500/20">
-                            <AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
-                            <div>
-                              <p className="text-xs font-medium text-amber-700">
-                                R$ {formatBRL(report.unassignedAmount)} em lançamentos sem atribuição
-                              </p>
-                              <p className="text-[10px] text-amber-600/70 mt-0.5">
-                                Atribua na tela de Transações para rastrear por pessoa
-                              </p>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Per-user breakdown */}
-                        {report.users.length > 0 ? (
-                          <div className="p-3 md:p-4 space-y-2.5">
-                            {report.users.map((u) => {
-                              const colors = userColorMap[u.userId] || USER_COLORS[0];
-                              const interestNextMonth = effectiveRate > 0 ? u.open * (effectiveRate / 100) : 0;
-                              return (
-                                <div key={u.userId} className={`rounded-lg border ${colors.border} ${colors.bg} p-3 relative overflow-hidden`}>
-                                  <div className="flex items-center gap-2.5 sm:gap-3">
-                                    <div className={`w-8 h-8 rounded-full ${colors.bg} ${colors.text} flex items-center justify-center text-xs font-bold ring-2 ring-white/30`}>
-                                      {getInitials(u.name)}
-                                    </div>
-                                    <div className="flex-1 min-w-0">
-                                      <div className="flex items-center gap-2">
-                                        <span className="font-medium text-sm truncate">{u.name}</span>
-                                        {u.percentPaid >= 99.9 && (
-                                          <Badge variant="outline" className="text-[9px] bg-emerald-500/10 text-emerald-600 border-emerald-500/20 px-1.5 py-0">
-                                            ✅ Quitado
-                                          </Badge>
-                                        )}
-                                      </div>
-                                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground mt-0.5">
-                                        <span>Atrib: R$ {formatBRL(u.assigned)}</span>
-                                        <span className="text-emerald-600">Pago: R$ {formatBRL(u.paid)}</span>
-                                        {u.open > 0 && <span className="text-red-600 font-medium">Aberto: R$ {formatBRL(u.open)}</span>}
-                                      </div>
-                                    </div>
-                                    <div className="text-right shrink-0">
-                                      <p className={`font-heading font-bold text-sm md:text-base ${u.open > 0 ? colors.text : "text-emerald-600"}`}>
-                                        {u.open > 0 ? `R$ ${formatBRL(u.open)}` : "R$ 0,00"}
-                                      </p>
-                                      {effectiveRate > 0 && u.open > 0 && (
-                                        <p className="text-[10px] text-red-500">+R$ {formatBRL(interestNextMonth)} juros</p>
-                                      )}
-                                    </div>
-                                  </div>
-                                  {/* Progress bar */}
-                                  <div className="mt-2">
-                                    <Progress
-                                      value={u.percentPaid}
-                                      className={`h-1.5 ${
-                                        u.percentPaid >= 99.9
-                                          ? "[&>div]:bg-emerald-500"
-                                          : u.percentPaid > 0
-                                          ? "[&>div]:bg-amber-500"
-                                          : "[&>div]:bg-red-400"
-                                      }`}
-                                    />
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <div className="p-3 md:p-4 text-center">
-                            <p className="text-xs text-muted-foreground">Nenhuma atribuição ou pagamento registrado</p>
-                          </div>
-                        )}
-                      </motion.div>
-                    ))}
-                  </div>
                 </CardContent>
               </Card>
             </motion.div>
           )}
-
-          {/* Empty state */}
-          {statements && statements.length === 0 && (
-            <Card className="shadow-card">
-              <CardContent className="p-8 md:p-12 text-center">
-                <FileText className="w-14 h-14 text-muted-foreground/40 mx-auto mb-4" />
-                <p className="text-muted-foreground font-medium">
-                  Nenhuma fatura importada para este cartão
-                </p>
-                <p className="text-sm text-muted-foreground/60 mt-1">
-                  Importe faturas na página "Importar Fatura" para começar a gerenciar pagamentos
-                </p>
-              </CardContent>
-            </Card>
-          )}
-        </>
+        </div>
+      ) : (
+        <Card className="shadow-card">
+          <CardContent className="p-8 text-center text-muted-foreground">
+            <FileText className="w-12 h-12 text-muted-foreground/30 mx-auto mb-2" />
+            <p className="text-sm font-medium">Nenhuma fatura encontrada com os filtros selecionados.</p>
+          </CardContent>
+        </Card>
       )}
 
-      {/* ── Payment Dialog ── */}
+      {/* ── Payment Registration Dialog ── */}
       <Dialog
         open={paymentDialog.open}
-        onOpenChange={(open) =>
-          setPaymentDialog((prev) => ({ ...prev, open }))
-        }
+        onOpenChange={(open) => setPaymentDialog((prev) => ({ ...prev, open }))}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="font-heading flex items-center gap-2">
               <CircleDollarSign className="w-5 h-5 text-primary" />
-              Registrar Pagamento
+              Registrar Pagamento de Fatura
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={handleSubmitPayment} className="space-y-4">
-            <div className="p-3 rounded-lg bg-muted/50">
-              <p className="text-xs text-muted-foreground">Fatura</p>
-              <p className="font-medium text-sm">{paymentDialog.monthLabel}</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Valor da fatura: <span className="font-semibold">R$ {formatBRL(paymentDialog.totalFatura)}</span>
-              </p>
+            <div className="p-3 rounded-lg bg-muted/40 border">
+              <div className="flex justify-between items-start">
+                <div>
+                  <p className="text-xs text-muted-foreground">Fatura / Cartão</p>
+                  <p className="font-semibold text-sm text-foreground">
+                    {paymentDialog.cardName} · {paymentDialog.monthLabel}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-xs text-muted-foreground">Valor Total</p>
+                  <p className="font-semibold text-sm text-foreground">R$ {formatBRL(paymentDialog.totalFatura)}</p>
+                </div>
+              </div>
             </div>
+
             <div className="space-y-2">
-              <Label>Quem Pagou? *</Label>
+              <Label>Quem realizou o pagamento? *</Label>
               <Select value={payPaidBy} onValueChange={setPayPaidBy}>
                 <SelectTrigger>
-                  <SelectValue placeholder="Selecione o usuário" />
+                  <SelectValue placeholder="Selecione quem pagou" />
                 </SelectTrigger>
                 <SelectContent>
                   {(profiles ?? []).map((p) => (
@@ -1312,8 +1280,9 @@ export default function PaymentsPage() {
                 </SelectContent>
               </Select>
             </div>
+
             <div className="space-y-2">
-              <Label>Valor Pago (R$)</Label>
+              <Label>Valor Pago (R$) *</Label>
               <Input
                 type="text"
                 inputMode="decimal"
@@ -1324,8 +1293,9 @@ export default function PaymentsPage() {
                 autoFocus
               />
             </div>
+
             <div className="space-y-2">
-              <Label>Data do Pagamento</Label>
+              <Label>Data do Pagamento *</Label>
               <Input
                 type="date"
                 value={payDate}
@@ -1333,17 +1303,19 @@ export default function PaymentsPage() {
                 required
               />
             </div>
+
             <div className="space-y-2">
-              <Label>Notas (opcional)</Label>
+              <Label>Observação / Notas (opcional)</Label>
               <Textarea
-                placeholder="Ex: Pagamento parcial via PIX"
+                placeholder="Ex: Pagamento da parte de Pedro via PIX"
                 value={payNotes}
                 onChange={(e) => setPayNotes(e.target.value)}
                 rows={2}
               />
             </div>
+
             <Button type="submit" className="w-full" disabled={createPayment.isPending}>
-              {createPayment.isPending ? "Salvando..." : "Registrar Pagamento"}
+              {createPayment.isPending ? "Registrando..." : "Confirmar Pagamento"}
             </Button>
           </form>
         </DialogContent>
