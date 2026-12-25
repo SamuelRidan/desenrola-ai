@@ -7,26 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
-import { Users, Scissors, User, Check, AlertTriangle, UserX } from "lucide-react";
-
-const USER_COLORS = [
-  { bg: "bg-violet-500/15", text: "text-violet-600", border: "border-violet-500/25", ring: "ring-violet-500/20" },
-  { bg: "bg-sky-500/15", text: "text-sky-600", border: "border-sky-500/25", ring: "ring-sky-500/20" },
-  { bg: "bg-amber-500/15", text: "text-amber-600", border: "border-amber-500/25", ring: "ring-amber-500/20" },
-  { bg: "bg-rose-500/15", text: "text-rose-600", border: "border-rose-500/25", ring: "ring-rose-500/20" },
-  { bg: "bg-emerald-500/15", text: "text-emerald-600", border: "border-emerald-500/25", ring: "ring-emerald-500/20" },
-  { bg: "bg-indigo-500/15", text: "text-indigo-600", border: "border-indigo-500/25", ring: "ring-indigo-500/20" },
-];
-
-function getInitials(name: string) {
-  return name
-    .split(" ")
-    .map((w) => w[0])
-    .filter(Boolean)
-    .slice(0, 2)
-    .join("")
-    .toUpperCase();
-}
+import { Users, Scissors, Check, AlertTriangle, UserX } from "lucide-react";
+import { useProfiles, USER_COLORS } from "@/hooks/useProfiles";
+import UserAvatar from "@/components/UserAvatar";
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
@@ -37,11 +20,6 @@ function useIsMobile() {
     return () => window.removeEventListener("resize", check);
   }, []);
   return isMobile;
-}
-
-interface Profile {
-  user_id: string;
-  full_name: string;
 }
 
 interface Assignment {
@@ -62,21 +40,7 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
   const [selectedUsers, setSelectedUsers] = useState<string[]>([]);
   const [amounts, setAmounts] = useState<Record<string, string>>({});
 
-  const { data: profiles } = useQuery({
-    queryKey: ["all-profiles"],
-    queryFn: async () => {
-      const { data } = await supabase.from("profiles").select("user_id, full_name");
-      return (data ?? []) as Profile[];
-    },
-  });
-
-  const userColorMap = useMemo(() => {
-    const map: Record<string, typeof USER_COLORS[0]> = {};
-    (profiles ?? []).forEach((p, i) => {
-      map[p.user_id] = USER_COLORS[i % USER_COLORS.length];
-    });
-    return map;
-  }, [profiles]);
+  const { profiles, userColorMap } = useProfiles(open);
 
   const { data: existingAssignments } = useQuery({
     queryKey: ["assignments", transaction?.id],
@@ -206,7 +170,7 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
 
       {/* Quick actions */}
       <div className="space-y-2">
-        <Label className="text-xs md:text-sm font-medium text-muted-foreground">Atribuir tudo a uma pessoa</Label>
+        <Label className="text-xs md:text-sm font-medium text-muted-foreground">Comprado por uma só pessoa</Label>
         <div className="flex flex-wrap gap-2">
           {/* Ninguém option */}
           <button
@@ -225,7 +189,7 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
             <span className="font-medium">Ninguém</span>
             {selectedUsers.length === 0 && <Check className="w-3.5 h-3.5" />}
           </button>
-          {profiles?.map((p) => {
+          {profiles.map((p) => {
             const colors = userColorMap[p.user_id] || USER_COLORS[0];
             const isSelected = selectedUsers.length === 1 && selectedUsers[0] === p.user_id && isBalanced;
             return (
@@ -233,16 +197,19 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
                 key={p.user_id}
                 onClick={() => assignToSingle(p.user_id)}
                 className={`
-                  inline-flex items-center gap-1.5 md:gap-2 rounded-full px-2.5 md:px-3 py-1.5 md:py-1.5 text-sm border transition-all active:scale-95
+                  inline-flex items-center gap-1.5 md:gap-2 rounded-full pl-1.5 pr-3 py-1 text-sm border transition-all active:scale-95
                   ${isSelected
                     ? `${colors.bg} ${colors.border} ${colors.text} ring-2 ${colors.ring}`
                     : "border-border hover:border-primary/30 hover:bg-muted/50 active:bg-muted"
                   }
                 `}
               >
-                <span className={`w-6 h-6 rounded-full ${colors.bg} ${colors.text} flex items-center justify-center text-[10px] font-bold`}>
-                  {getInitials(p.full_name || p.user_id)}
-                </span>
+                <UserAvatar
+                  name={p.full_name || p.user_id}
+                  avatarUrl={p.avatar_url}
+                  colorScheme={colors}
+                  size="sm"
+                />
                 <span className="font-medium">{(p.full_name || p.user_id).split(" ")[0]}</span>
                 {isSelected && <Check className="w-3.5 h-3.5" />}
               </button>
@@ -254,14 +221,14 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
       {/* Divider */}
       <div className="flex items-center gap-3">
         <div className="flex-1 h-px bg-border" />
-        <span className="text-[10px] md:text-xs text-muted-foreground font-medium">ou divida entre vários</span>
+        <span className="text-[10px] md:text-xs text-muted-foreground font-medium">ou divida entre mais pessoas</span>
         <div className="flex-1 h-px bg-border" />
       </div>
 
       {/* User list for splitting */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <Label className="text-sm font-medium">Selecione os usuários</Label>
+          <Label className="text-sm font-medium">Quem vai dividir?</Label>
           <Button variant="outline" size="sm" onClick={splitEvenly} disabled={selectedUsers.length === 0} className="h-8 md:h-8 text-xs">
             <Scissors className="w-3.5 h-3.5 mr-1.5" />
             Dividir igual
@@ -269,7 +236,7 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
         </div>
 
         <div className="space-y-2 max-h-48 md:max-h-60 overflow-y-auto pr-1">
-          {profiles?.map((p) => {
+          {profiles.map((p) => {
             const checked = selectedUsers.includes(p.user_id);
             const colors = userColorMap[p.user_id] || USER_COLORS[0];
             return (
@@ -281,13 +248,20 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
               >
                 <button
                   onClick={() => toggleUser(p.user_id)}
-                  className={`w-9 h-9 md:w-9 md:h-9 rounded-full flex items-center justify-center shrink-0 text-xs font-bold transition-all active:scale-90 ${
-                    checked
-                      ? `${colors.bg} ${colors.text} ring-2 ${colors.ring}`
-                      : "bg-muted text-muted-foreground"
-                  }`}
+                  className="relative shrink-0 rounded-full transition-all active:scale-90"
                 >
-                  {checked ? <Check className="w-4 h-4" /> : getInitials(p.full_name || p.user_id)}
+                  <UserAvatar
+                    name={p.full_name || p.user_id}
+                    avatarUrl={p.avatar_url}
+                    colorScheme={colors}
+                    size="md"
+                    className={checked ? `ring-2 ${colors.ring}` : ""}
+                  />
+                  {checked && (
+                    <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-sm">
+                      <Check className="w-2.5 h-2.5" />
+                    </span>
+                  )}
                 </button>
                 <span className="text-sm flex-1 font-medium truncate">{p.full_name || p.user_id}</span>
                 {checked && (
@@ -373,7 +347,7 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
           <DrawerHeader className="text-left pb-2">
             <DrawerTitle className="font-heading flex items-center gap-2 text-base">
               <Users className="w-5 h-5 text-primary" />
-              Atribuir / Dividir Despesa
+              Quem comprou / Dividir despesa
             </DrawerTitle>
           </DrawerHeader>
           <div className="px-4 pb-6 overflow-y-auto">
@@ -391,7 +365,7 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
         <DialogHeader>
           <DialogTitle className="font-heading flex items-center gap-2">
             <Users className="w-5 h-5 text-primary" />
-            Atribuir / Dividir Despesa
+            Quem comprou / Dividir despesa
           </DialogTitle>
         </DialogHeader>
         {formContent}

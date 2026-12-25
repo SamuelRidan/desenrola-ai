@@ -25,6 +25,7 @@ import {
   TRANSACTION_VALIDATIONS_SQL,
   type ValidationStatus,
 } from "@/lib/transaction-validations";
+import UserAvatar from "@/components/UserAvatar";
 
 const MONTH_SHORT = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
 const LOOKBACK_MONTHS = 6;
@@ -64,6 +65,7 @@ interface Props {
   statementId: string | null;
   transactions: StatementTransactionRow[];
   profileMap: Record<string, string>;
+  avatarMap?: Record<string, string | null>;
   currentUserId?: string;
   userRole?: string | null;
   onAssignTransaction?: (tx: { id: string; amount: number; description: string }) => void;
@@ -105,6 +107,7 @@ export default function BatchRecoverModal({
   statementId,
   transactions,
   profileMap,
+  avatarMap = {},
   currentUserId = "",
   userRole = "user",
   onAssignTransaction,
@@ -567,7 +570,7 @@ export default function BatchRecoverModal({
     return (
       <span
         key={u.userId}
-        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] border ${
+        className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2.5 py-0.5 text-[11px] border ${
           u.validationStatus === "rejected"
             ? "bg-rose-500/10 border-rose-500/30 text-rose-700 line-through"
             : u.validationStatus === "confirmed"
@@ -575,9 +578,12 @@ export default function BatchRecoverModal({
             : `${c.bg} ${c.border}`
         }`}
       >
-        <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold ${c.text}`}>
-          {getInitials(name)}
-        </span>
+        <UserAvatar
+          name={name}
+          avatarUrl={avatarMap[u.userId]}
+          colorScheme={c}
+          size="xs"
+        />
         <span className="font-medium">{firstName}</span>
         <span className="font-semibold">R$ {formatBRL(u.share)}</span>
         {u.validationStatus === "confirmed" && (
@@ -717,13 +723,16 @@ export default function BatchRecoverModal({
                           <button
                             key={u.userId}
                             onClick={() => setUserFilter(isSel ? "all" : u.userId)}
-                            className={`shrink-0 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border transition-all ${
+                            className={`shrink-0 inline-flex items-center gap-1.5 rounded-full pl-1.5 pr-3 py-1 text-xs font-medium border transition-all ${
                               isSel ? `${c.border} ${c.bg} ${c.text}` : "border-border bg-card text-foreground hover:bg-muted/40"
                             }`}
                           >
-                            <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[9px] font-bold ${c.bg} ${c.text}`}>
-                              {getInitials(u.name)}
-                            </span>
+                            <UserAvatar
+                              name={u.name}
+                              avatarUrl={avatarMap[u.userId]}
+                              colorScheme={c}
+                              size="xs"
+                            />
                             {u.name.split(" ")[0]}
                             <span className="text-muted-foreground">· {u.count} · R$ {formatBRL(u.total)}</span>
                           </button>

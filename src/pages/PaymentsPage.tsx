@@ -19,6 +19,8 @@ import {
   CircleDollarSign, Percent, Users, User, ChevronLeft, Receipt, Layers
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { useProfiles, USER_COLORS } from "@/hooks/useProfiles";
+import UserAvatar from "@/components/UserAvatar";
 
 const MONTHS = [
   "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
@@ -29,19 +31,6 @@ const MONTHS_SHORT = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "S
 
 const formatBRL = (v: number) =>
   (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-const USER_COLORS = [
-  { bg: "bg-violet-500/15", text: "text-violet-600", border: "border-violet-500/25", ring: "ring-violet-500/20" },
-  { bg: "bg-sky-500/15", text: "text-sky-600", border: "border-sky-500/25", ring: "ring-sky-500/20" },
-  { bg: "bg-amber-500/15", text: "text-amber-600", border: "border-amber-500/25", ring: "ring-amber-500/20" },
-  { bg: "bg-rose-500/15", text: "text-rose-600", border: "border-rose-500/25", ring: "ring-rose-500/20" },
-  { bg: "bg-emerald-500/15", text: "text-emerald-600", border: "border-emerald-500/25", ring: "ring-emerald-500/20" },
-  { bg: "bg-indigo-500/15", text: "text-indigo-600", border: "border-indigo-500/25", ring: "ring-indigo-500/20" },
-];
-
-function getInitials(name: string) {
-  return name.split(" ").map((w) => w[0]).filter(Boolean).slice(0, 2).join("").toUpperCase();
-}
 
 type PaymentRow = {
   id: string;
@@ -192,27 +181,7 @@ export default function PaymentsPage() {
   }, [currentMonthGroup]);
 
   // ── 3. Fetch Profiles ──
-  const { data: profiles } = useQuery({
-    queryKey: ["all-profiles"],
-    queryFn: async () => {
-      const { data } = await supabase.from("profiles").select("user_id, full_name");
-      return data ?? [];
-    },
-  });
-
-  const profileMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const p of profiles ?? []) map[p.user_id] = p.full_name;
-    return map;
-  }, [profiles]);
-
-  const userColorMap = useMemo(() => {
-    const map: Record<string, typeof USER_COLORS[0]> = {};
-    Object.keys(profileMap).forEach((uid, i) => {
-      map[uid] = USER_COLORS[i % USER_COLORS.length];
-    });
-    return map;
-  }, [profileMap]);
+  const { profiles, profileMap, avatarMap, userColorMap } = useProfiles();
 
   // ── 4. Fetch Transactions for the Active Statement(s) ──
   // Scoped to activeStatementIds so PostgREST 1000-row limit never cuts off data!
@@ -864,9 +833,13 @@ export default function PaymentsPage() {
                             <tr key={u.userId} className="border-b border-border/50 last:border-0 hover:bg-muted/20 transition-colors">
                               <td className="py-3 px-4">
                                 <div className="flex items-center gap-2.5">
-                                  <div className={`w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-bold ${colors.bg} ${colors.text} ring-2 ${colors.ring}`}>
-                                    {getInitials(u.name)}
-                                  </div>
+                                  <UserAvatar
+                                    name={u.name}
+                                    avatarUrl={avatarMap[u.userId]}
+                                    colorScheme={colors}
+                                    size="md"
+                                    className={`ring-2 ${colors.ring}`}
+                                  />
                                   <div>
                                     <p className="font-semibold text-sm leading-tight">{u.name}</p>
                                     <p className="text-[11px] text-muted-foreground">
@@ -1081,11 +1054,18 @@ export default function PaymentsPage() {
                           </div>
                         ) : (
                           <>
-                            <div className={`w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${(p.paid_by_user_id && userColorMap[p.paid_by_user_id] ? userColorMap[p.paid_by_user_id].bg : "bg-emerald-500/15")} ${(p.paid_by_user_id && userColorMap[p.paid_by_user_id] ? userColorMap[p.paid_by_user_id].text : "text-emerald-600")}`}>
-                              {p.paid_by_user_id && profileMap[p.paid_by_user_id]
-                                ? getInitials(profileMap[p.paid_by_user_id])
-                                : <CircleDollarSign className="w-4 h-4" />}
-                            </div>
+                            {p.paid_by_user_id && profileMap[p.paid_by_user_id] ? (
+                              <UserAvatar
+                                name={profileMap[p.paid_by_user_id]}
+                                avatarUrl={avatarMap[p.paid_by_user_id]}
+                                colorScheme={userColorMap[p.paid_by_user_id] || USER_COLORS[0]}
+                                size="md"
+                              />
+                            ) : (
+                              <div className="w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 bg-emerald-500/15 text-emerald-600">
+                                <CircleDollarSign className="w-4 h-4" />
+                              </div>
+                            )}
 
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
@@ -1268,12 +1248,15 @@ export default function PaymentsPage() {
                   <SelectValue placeholder="Selecione quem pagou" />
                 </SelectTrigger>
                 <SelectContent>
-                  {(profiles ?? []).map((p) => (
+                  {profiles.map((p) => (
                     <SelectItem key={p.user_id} value={p.user_id}>
                       <div className="flex items-center gap-2">
-                        <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[8px] font-bold ${(userColorMap[p.user_id] || USER_COLORS[0]).bg} ${(userColorMap[p.user_id] || USER_COLORS[0]).text}`}>
-                          {getInitials(p.full_name)}
-                        </div>
+                        <UserAvatar
+                          name={p.full_name}
+                          avatarUrl={p.avatar_url}
+                          colorScheme={userColorMap[p.user_id] || USER_COLORS[0]}
+                          size="xs"
+                        />
                         {p.full_name}
                       </div>
                     </SelectItem>

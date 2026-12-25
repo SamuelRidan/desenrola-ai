@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
@@ -7,26 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import { Users, User, Check, Loader2 } from "lucide-react";
-
-const USER_COLORS = [
-  { bg: "bg-violet-500/15", text: "text-violet-600", border: "border-violet-500/25", ring: "ring-violet-500/20" },
-  { bg: "bg-sky-500/15", text: "text-sky-600", border: "border-sky-500/25", ring: "ring-sky-500/20" },
-  { bg: "bg-amber-500/15", text: "text-amber-600", border: "border-amber-500/25", ring: "ring-amber-500/20" },
-  { bg: "bg-rose-500/15", text: "text-rose-600", border: "border-rose-500/25", ring: "ring-rose-500/20" },
-  { bg: "bg-emerald-500/15", text: "text-emerald-600", border: "border-emerald-500/25", ring: "ring-emerald-500/20" },
-  { bg: "bg-indigo-500/15", text: "text-indigo-600", border: "border-indigo-500/25", ring: "ring-indigo-500/20" },
-];
-
-function getInitials(name: string) {
-  return name
-    .split(" ")
-    .map((w) => w[0])
-    .filter(Boolean)
-    .slice(0, 2)
-    .join("")
-    .toUpperCase();
-}
+import { Users, Check, Loader2 } from "lucide-react";
+import { useProfiles, USER_COLORS } from "@/hooks/useProfiles";
+import UserAvatar from "@/components/UserAvatar";
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
@@ -57,21 +40,7 @@ export default function BulkAssignDialog({ open, onOpenChange, transactions, onC
   const queryClient = useQueryClient();
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
 
-  const { data: profiles } = useQuery({
-    queryKey: ["all-profiles"],
-    queryFn: async () => {
-      const { data } = await supabase.from("profiles").select("user_id, full_name");
-      return (data ?? []) as { user_id: string; full_name: string }[];
-    },
-  });
-
-  const userColorMap = useMemo(() => {
-    const map: Record<string, typeof USER_COLORS[0]> = {};
-    (profiles ?? []).forEach((p, i) => {
-      map[p.user_id] = USER_COLORS[i % USER_COLORS.length];
-    });
-    return map;
-  }, [profiles]);
+  const { profiles, userColorMap } = useProfiles(open);
 
   // Reset selection when dialog opens
   useEffect(() => {
@@ -159,9 +128,9 @@ export default function BulkAssignDialog({ open, onOpenChange, transactions, onC
 
       {/* User selection */}
       <div className="space-y-2">
-        <Label className="text-sm font-medium">Selecione o responsável</Label>
+        <Label className="text-sm font-medium">Quem fez essas compras?</Label>
         <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-          {profiles?.map((p) => {
+          {profiles.map((p) => {
             const isSelected = selectedUserId === p.user_id;
             const colors = userColorMap[p.user_id] || USER_COLORS[0];
             return (
@@ -176,12 +145,18 @@ export default function BulkAssignDialog({ open, onOpenChange, transactions, onC
                   }
                 `}
               >
-                <div className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-sm font-bold transition-all ${
-                  isSelected
-                    ? `${colors.bg} ${colors.text}`
-                    : "bg-muted text-muted-foreground"
-                }`}>
-                  {isSelected ? <Check className="w-5 h-5" /> : getInitials(p.full_name || p.user_id)}
+                <div className="relative shrink-0">
+                  <UserAvatar
+                    name={p.full_name || p.user_id}
+                    avatarUrl={p.avatar_url}
+                    colorScheme={colors}
+                    size="md"
+                  />
+                  {isSelected && (
+                    <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-sm">
+                      <Check className="w-2.5 h-2.5" />
+                    </span>
+                  )}
                 </div>
                 <div className="flex-1 text-left min-w-0">
                   <p className="text-sm font-medium truncate">{p.full_name || p.user_id}</p>
@@ -248,7 +223,7 @@ export default function BulkAssignDialog({ open, onOpenChange, transactions, onC
           <DrawerHeader className="text-left pb-2">
             <DrawerTitle className="font-heading flex items-center gap-2 text-base">
               <Users className="w-5 h-5 text-primary" />
-              Atribuir em Lote
+              Definir quem comprou
             </DrawerTitle>
           </DrawerHeader>
           <div className="px-4 pb-6 overflow-y-auto">
@@ -265,7 +240,7 @@ export default function BulkAssignDialog({ open, onOpenChange, transactions, onC
         <DialogHeader>
           <DialogTitle className="font-heading flex items-center gap-2">
             <Users className="w-5 h-5 text-primary" />
-            Atribuir em Lote
+            Definir quem comprou
           </DialogTitle>
         </DialogHeader>
         {formContent}

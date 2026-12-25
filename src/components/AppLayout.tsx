@@ -4,12 +4,14 @@ import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
 import {
   CreditCard, LayoutDashboard, Upload, FileText, Users,
-  Receipt, Tag, LogOut, Menu, X, ChevronRight, Wallet, BarChart3, Target
+  Receipt, Tag, LogOut, Menu, X, ChevronRight, Wallet, BarChart3, Target, Camera, Download
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import logoImg from "@/img/logo desenrola AI.png";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import UserPhotosDialog from "@/components/UserPhotosDialog";
+import { usePwaInstall } from "@/hooks/usePwaInstall";
 
 interface NavItem {
   label: string;
@@ -36,6 +38,17 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const { profile, role, signOut } = useAuth();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [photoDialogOpen, setPhotoDialogOpen] = useState(false);
+  const { canShowInstallAction, canNativePrompt, triggerInstall, openInstallPrompt } = usePwaInstall();
+
+  const handleManualInstall = () => {
+    setSidebarOpen(false);
+    if (canNativePrompt) {
+      void triggerInstall();
+    } else {
+      openInstallPrompt();
+    }
+  };
 
   const filteredItems = navItems.filter(
     (item) => !item.roles || (role && item.roles.includes(role))
@@ -71,24 +84,50 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       </nav>
 
       <div className="p-4 border-t border-sidebar-border">
-        <div className="flex items-center gap-3 mb-3 px-2">
-          {profile?.avatar_url ? (
-            <Avatar className="w-8 h-8 border border-sidebar-border shadow-sm">
-              <AvatarImage src={profile.avatar_url} />
-              <AvatarFallback>{profile?.full_name?.[0]?.toUpperCase() || "U"}</AvatarFallback>
-            </Avatar>
-          ) : (
-            <div className="w-8 h-8 rounded-full gradient-primary flex items-center justify-center text-xs font-bold text-primary-foreground shadow-sm">
-              {profile?.full_name?.[0]?.toUpperCase() || "U"}
-            </div>
-          )}
+        <button
+          type="button"
+          onClick={() => {
+            setSidebarOpen(false);
+            setPhotoDialogOpen(true);
+          }}
+          title="Trocar foto de perfil"
+          className="w-full flex items-center gap-3 mb-3 px-2 py-1.5 rounded-lg hover:bg-sidebar-accent/60 transition-colors text-left group"
+        >
+          <div className="relative shrink-0">
+            {profile?.avatar_url ? (
+              <Avatar className="w-9 h-9 border border-sidebar-border shadow-sm">
+                <AvatarImage src={profile.avatar_url} className="object-cover" />
+                <AvatarFallback>{profile?.full_name?.[0]?.toUpperCase() || "U"}</AvatarFallback>
+              </Avatar>
+            ) : (
+              <div className="w-9 h-9 rounded-full gradient-primary flex items-center justify-center text-xs font-bold text-primary-foreground shadow-sm">
+                {profile?.full_name?.[0]?.toUpperCase() || "U"}
+              </div>
+            )}
+            <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-sidebar-accent border border-sidebar-border flex items-center justify-center text-sidebar-foreground">
+              <Camera className="w-2.5 h-2.5" />
+            </span>
+          </div>
           <div className="flex-1 min-w-0">
             <p className="text-sm font-medium text-sidebar-foreground truncate">
               {profile?.full_name || "Usuário"}
             </p>
-            <p className="text-xs text-sidebar-muted capitalize">{role || "user"}</p>
+            <p className="text-[11px] text-sidebar-muted">
+              {role === "admin" ? "Admin · Gerenciar fotos" : "Trocar minha foto"}
+            </p>
           </div>
-        </div>
+        </button>
+        {canShowInstallAction && (
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full justify-start mb-1 text-sidebar-primary hover:text-sidebar-primary hover:bg-sidebar-accent font-medium"
+            onClick={handleManualInstall}
+          >
+            <Download className="w-4 h-4 mr-2" />
+            Instalar no celular
+          </Button>
+        )}
         <Button
           variant="ghost"
           className="w-full justify-start text-sidebar-foreground hover:bg-sidebar-accent"
@@ -127,17 +166,36 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <div className="flex-1 flex flex-col min-w-0 lg:ml-64 h-screen overflow-y-auto">
         {/* Mobile Header */}
         <header className="lg:hidden flex-none flex items-center justify-between p-4 border-b border-border bg-card">
-          <button onClick={() => setSidebarOpen(true)}>
+          <button onClick={() => setSidebarOpen(true)} aria-label="Abrir menu">
             <Menu className="w-6 h-6 text-foreground" />
           </button>
           <span className="font-heading font-bold text-foreground">Desenrola AI</span>
-          <div className="w-6" />
+          {canShowInstallAction ? (
+            <button
+              type="button"
+              onClick={handleManualInstall}
+              title="Instalar aplicativo no celular"
+              aria-label="Instalar aplicativo no celular"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Instalar
+            </button>
+          ) : (
+            <div className="w-6" />
+          )}
         </header>
 
         <main className="flex-1 p-4 md:p-6 lg:p-8 animate-fade-in w-full max-w-[100vw] overflow-x-hidden">
           {children}
         </main>
       </div>
+
+      <UserPhotosDialog
+        open={photoDialogOpen}
+        onOpenChange={setPhotoDialogOpen}
+        onlySelf={role !== "admin"}
+      />
     </div>
   );
 }

@@ -57,7 +57,7 @@ export default function PayoffPage() {
   const { data: profiles = [] } = useQuery({
     queryKey: ["all-profiles"],
     queryFn: async () => {
-      const { data } = await supabase.from("profiles").select("user_id, full_name");
+      const { data } = await supabase.from("profiles").select("user_id, full_name, avatar_url");
       return data ?? [];
     },
     enabled: isAdmin,

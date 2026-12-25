@@ -63,6 +63,7 @@ export default function UsersPage() {
       setPassword("");
       setRole("user");
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      queryClient.invalidateQueries({ queryKey: ["all-profiles"] });
     },
     onError: (err: Error) => {
       toast.error("Erro ao criar usuário: " + err.message);
@@ -82,6 +83,7 @@ export default function UsersPage() {
       toast.success("Usuário removido!");
       setDeleteUserId(null);
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      queryClient.invalidateQueries({ queryKey: ["all-profiles"] });
     },
     onError: (err: Error) => {
       toast.error("Erro ao remover: " + err.message);
@@ -115,6 +117,7 @@ export default function UsersPage() {
       setEditingUser(null);
       setEditAvatarFile(null);
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      queryClient.invalidateQueries({ queryKey: ["all-profiles"] });
     },
     onError: (err: Error) => {
       toast.error("Erro ao atualizar usuário: " + err.message);

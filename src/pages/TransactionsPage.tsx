@@ -7,13 +7,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { Search, CheckCircle, Users, DollarSign, User, Plus, CreditCard, AlertTriangle, Wallet, Scissors, Receipt, X, UserPlus, Calendar, Layers, UserCircle, Trash2, CalendarClock, History, ClipboardList, Download, Pencil } from "lucide-react";
+import { Search, CheckCircle, Users, User, Plus, CreditCard, AlertTriangle, Scissors, Receipt, X, UserPlus, Calendar, Layers, Trash2, CalendarClock, History, ClipboardList, Download, Pencil, Camera, ChevronLeft, ChevronRight, ShoppingBag, RotateCcw } from "lucide-react";
 
-const MONTH_NAMES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
 const MONTH_NAMES_FULL = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "@/contexts/AuthContext";
+import { useProfiles, USER_COLORS, getInitials } from "@/hooks/useProfiles";
+import UserAvatar from "@/components/UserAvatar";
+import UserPhotosDialog from "@/components/UserPhotosDialog";
+import { matchCardHolderToProfile } from "@/lib/batch-recover";
 import AssignTransactionDialog from "@/components/AssignTransactionDialog";
 import AddTransactionDialog from "@/components/AddTransactionDialog";
 import BulkAssignDialog from "@/components/BulkAssignDialog";
@@ -22,23 +26,13 @@ import RecoverAliasModal, { canRecoverHistory } from "@/components/RecoverAliasM
 import BatchRecoverModal from "@/components/BatchRecoverModal";
 import { fetchValidationsForTransactions, type TransactionValidation } from "@/lib/transaction-validations";
 
-const USER_COLORS = [
-  { bg: "bg-violet-500/15", text: "text-violet-600", border: "border-violet-500/25", ring: "ring-violet-500/20" },
-  { bg: "bg-sky-500/15", text: "text-sky-600", border: "border-sky-500/25", ring: "ring-sky-500/20" },
-  { bg: "bg-amber-500/15", text: "text-amber-600", border: "border-amber-500/25", ring: "ring-amber-500/20" },
-  { bg: "bg-rose-500/15", text: "text-rose-600", border: "border-rose-500/25", ring: "ring-rose-500/20" },
-  { bg: "bg-emerald-500/15", text: "text-emerald-600", border: "border-emerald-500/25", ring: "ring-emerald-500/20" },
-  { bg: "bg-indigo-500/15", text: "text-indigo-600", border: "border-indigo-500/25", ring: "ring-indigo-500/20" },
-];
-
-function getInitials(name: string) {
-  return name
+function formatShortName(name: string): string {
+  return (name || "")
     .split(" ")
-    .map((w) => w[0])
     .filter(Boolean)
     .slice(0, 2)
-    .join("")
-    .toUpperCase();
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
 }
 
 function getTypeBadge(type: string, amount: number) {
@@ -72,6 +66,7 @@ export default function TransactionsPage() {
   const [editingAmountId, setEditingAmountId] = useState<string | null>(null);
   const [amountValue, setAmountValue] = useState("");
   const [showBatchRecover, setShowBatchRecover] = useState(false);
+  const [showPhotosDialog, setShowPhotosDialog] = useState(false);
 
   const { data: statements } = useQuery({
     queryKey: ["statements-list"],
@@ -133,7 +128,7 @@ export default function TransactionsPage() {
   };
 
   const { data: rawTransactions, isLoading } = useQuery({
-     queryKey: ["transactions", effectiveStatement, search],
+    queryKey: ["transactions", effectiveStatement],
     queryFn: async () => {
       let query = supabase
         .from("transactions")
@@ -142,9 +137,6 @@ export default function TransactionsPage() {
 
       if (effectiveStatement && effectiveStatement !== "all") {
         query = query.eq("statement_id", effectiveStatement);
-      }
-      if (search.trim()) {
-        query = query.ilike("description", `%${search}%`);
       }
 
       const { data, error } = await query;
@@ -169,13 +161,7 @@ export default function TransactionsPage() {
     setSelectedAssignedUser("all");
   }, [selectedStatement]);
 
-  const { data: profiles } = useQuery({
-    queryKey: ["all-profiles"],
-    queryFn: async () => {
-      const { data } = await supabase.from("profiles").select("user_id, full_name");
-      return data ?? [];
-    },
-  });
+  const { profileMap, avatarMap, userColorMap } = useProfiles();
 
   const actionableTxIds = useMemo(() => {
     if (!rawTransactions) return [];
@@ -263,23 +249,6 @@ export default function TransactionsPage() {
     updateAmount.mutate({ id, amount: parsed });
   }, [amountValue, updateAmount]);
 
-  const profileMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const p of profiles ?? []) {
-      map[p.user_id] = p.full_name;
-    }
-    return map;
-  }, [profiles]);
-
-  const userColorMap = useMemo(() => {
-    const map: Record<string, typeof USER_COLORS[0]> = {};
-    const userIds = Object.keys(profileMap);
-    userIds.forEach((uid, i) => {
-      map[uid] = USER_COLORS[i % USER_COLORS.length];
-    });
-    return map;
-  }, [profileMap]);
-
   // Extract unique assigned users from raw transactions
   const assignedUsers = useMemo(() => {
     if (!rawTransactions || !profileMap) return [];
@@ -297,20 +266,61 @@ export default function TransactionsPage() {
     })).sort((a, b) => a.name.localeCompare(b.name));
   }, [rawTransactions, profileMap]);
 
+  const unassignedActionableCount = useMemo(() => {
+    if (!rawTransactions) return 0;
+    return rawTransactions.filter((t: any) => {
+      const type = t.type || "purchase";
+      return type !== "payment" && Number(t.amount) > 0 && (!t.transaction_assignments || t.transaction_assignments.length === 0);
+    }).length;
+  }, [rawTransactions]);
+
+  const currentMonthGroupIdx = useMemo(
+    () => monthGroups.findIndex((g) => g.key === selectedMonthKey),
+    [monthGroups, selectedMonthKey]
+  );
+  const canGoOlderMonth = currentMonthGroupIdx >= 0 && currentMonthGroupIdx < monthGroups.length - 1;
+  const canGoNewerMonth = currentMonthGroupIdx > 0;
+
+  const hasActiveFilters =
+    selectedAssignedUser !== "all" ||
+    selectedCardHolder !== "all" ||
+    selectedFillFilter !== "all" ||
+    search.trim().length > 0;
+
+  const clearAllFilters = useCallback(() => {
+    setSelectedAssignedUser("all");
+    setSelectedCardHolder("all");
+    setSelectedFillFilter("all");
+    setSearch("");
+  }, []);
+
   // Apply filters and sorting
   const transactions = useMemo(() => {
     if (!rawTransactions) return rawTransactions;
     
     let filtered = rawTransactions;
+
+    // Search by description OR alias
+    const q = search.trim().toLowerCase();
+    if (q) {
+      filtered = filtered.filter(
+        (t: any) =>
+          (t.description || "").toLowerCase().includes(q) ||
+          (t.alias || "").toLowerCase().includes(q)
+      );
+    }
     
     // Filter by Card Holder
     if (selectedCardHolder !== "all") {
       filtered = filtered.filter((t: any) => t.card_holder === selectedCardHolder);
     }
     
-    // Filter by Assigned User 
+    // Filter by Buyer (Quem comprou)
     if (selectedAssignedUser === "unassigned") {
-      filtered = filtered.filter((t: any) => !t.transaction_assignments || t.transaction_assignments.length === 0);
+      filtered = filtered.filter((t: any) => {
+        const type = t.type || "purchase";
+        return type !== "payment" && Number(t.amount) > 0 && (!t.transaction_assignments || t.transaction_assignments.length === 0);
+      });
     } else if (selectedAssignedUser !== "all") {
       filtered = filtered.filter((t: any) => 
         t.transaction_assignments && t.transaction_assignments.some((a: any) => a.user_id === selectedAssignedUser)
@@ -330,22 +340,20 @@ export default function TransactionsPage() {
       });
     }
 
-    // Sort by card_holder (Responsável) and then assigned user (Atribuído a)
+    // Sort by card_holder and then buyer
     return [...filtered].sort((a: any, b: any) => {
-      // 1. Sort by card_holder
       const holderA = a.card_holder || "ZZZZ"; 
       const holderB = b.card_holder || "ZZZZ";
       const holderDiff = holderA.localeCompare(holderB);
       if (holderDiff !== 0) return holderDiff;
 
-      // 2. Sort by assigned user
       const idA = a.transaction_assignments && a.transaction_assignments.length > 0 ? a.transaction_assignments[0].user_id : "ZZZZ";
       const idB = b.transaction_assignments && b.transaction_assignments.length > 0 ? b.transaction_assignments[0].user_id : "ZZZZ";
       const assignedA = profileMap[idA] || idA;
       const assignedB = profileMap[idB] || idB;
       return assignedA.localeCompare(assignedB);
     });
-  }, [rawTransactions, selectedCardHolder, selectedAssignedUser, selectedFillFilter, profileMap]);
+  }, [rawTransactions, search, selectedCardHolder, selectedAssignedUser, selectedFillFilter, profileMap]);
 
   // Selectable transactions (only purchases with positive amounts)
   const selectableTransactions = useMemo(() => {
@@ -614,8 +622,10 @@ export default function TransactionsPage() {
               <p className="font-medium text-sm leading-tight break-words pr-1">{t.description}</p>
               {t.card_holder && (
                 <div className="flex items-center gap-1 mt-0.5">
-                  <UserCircle className="w-3 h-3 text-muted-foreground shrink-0" />
-                  <span className="text-[11px] text-muted-foreground font-medium truncate">{t.card_holder}</span>
+                  <CreditCard className="w-3 h-3 text-muted-foreground shrink-0" />
+                  <span className="text-[11px] text-muted-foreground font-medium truncate">
+                    Cartão de {formatShortName(t.card_holder)}
+                  </span>
                 </div>
               )}
               
@@ -704,7 +714,7 @@ export default function TransactionsPage() {
           </div>
         </div>
 
-        {/* Row 2: Assignments */}
+        {/* Row 2: Quem comprou */}
         {hasAssignment ? (
           <div className="flex flex-wrap gap-1.5">
             {t.transaction_assignments.map((a: any, idx: number) => {
@@ -713,11 +723,14 @@ export default function TransactionsPage() {
               return (
                 <div
                   key={idx}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${colors.bg} ${colors.border} border`}
+                  className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2.5 py-1 text-xs ${colors.bg} ${colors.border} border`}
                 >
-                  <span className={`w-5 h-5 rounded-full ${colors.bg} ${colors.text} flex items-center justify-center text-[10px] font-bold`}>
-                    {getInitials(name)}
-                  </span>
+                  <UserAvatar
+                    name={name}
+                    avatarUrl={avatarMap[a.user_id]}
+                    colorScheme={colors}
+                    size="xs"
+                  />
                   <span className="font-medium">{name.split(" ")[0]}</span>
                   <span className={`${colors.text} font-semibold`}>
                     R$ {Number(a.share_amount).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
@@ -729,10 +742,10 @@ export default function TransactionsPage() {
         ) : type !== "payment" ? (
           <button
             onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description })}
-            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground border border-dashed border-muted-foreground/30 rounded-full px-3 py-1.5 active:bg-muted/50"
+            className="inline-flex items-center gap-1.5 text-xs text-amber-700 bg-amber-500/5 border border-dashed border-amber-500/40 rounded-full px-3 py-1.5 active:bg-amber-500/10 font-medium"
           >
             <User className="w-3.5 h-3.5" />
-            <span>Atribuir usuário</span>
+            <span>Definir quem comprou</span>
           </button>
         ) : null}
 
@@ -774,7 +787,7 @@ export default function TransactionsPage() {
             onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description })}
           >
             <User className="w-3.5 h-3.5 text-primary shrink-0" />
-            Atribuir
+            Quem comprou
           </Button>
           <Button
             variant="ghost"
@@ -959,7 +972,7 @@ export default function TransactionsPage() {
                       <AlertTriangle className="w-3.5 h-3.5 md:w-4 md:h-4 text-warning" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-[10px] md:text-xs text-muted-foreground truncate">Não atribuído</p>
+                      <p className="text-[10px] md:text-xs text-muted-foreground truncate">Falta definir</p>
                       <p className="text-sm md:text-lg font-heading font-bold text-warning">
                         R$ {formatBRL(summary.unassignedTotal)}
                       </p>
@@ -975,33 +988,47 @@ export default function TransactionsPage() {
             <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.25 }}>
               <Card className="shadow-card">
                 <CardContent className="p-3 md:p-4">
-                  <div className="flex items-center gap-2 mb-3 md:mb-4">
-                    <Users className="w-4 h-4 text-muted-foreground" />
-                    <p className="text-sm font-medium text-muted-foreground">Valor por Pessoa</p>
+                  <div className="flex items-center justify-between gap-2 mb-3 md:mb-4">
+                    <div className="flex items-center gap-2">
+                      <Users className="w-4 h-4 text-muted-foreground" />
+                      <p className="text-sm font-medium text-muted-foreground">Quanto cada um gastou</p>
+                    </div>
+                    <span className="text-[11px] text-muted-foreground hidden sm:inline">
+                      Toque em uma pessoa para filtrar
+                    </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 md:gap-3">
                     {Object.entries(summary.byUser).map(([uid, info], idx) => {
                       const colors = userColorMap[uid] || USER_COLORS[0];
                       const percent = summary.totalCharges > 0 ? (info.total / summary.totalCharges) * 100 : 0;
+                      const isFilteredUser = selectedAssignedUser === uid;
                       return (
-                        <motion.div
+                        <motion.button
+                          type="button"
                           key={uid}
+                          onClick={() => setSelectedAssignedUser(isFilteredUser ? "all" : uid)}
                           initial={{ opacity: 0, scale: 0.95 }}
                           animate={{ opacity: 1, scale: 1 }}
                           transition={{ delay: 0.3 + idx * 0.05 }}
-                          className={`relative rounded-xl border ${colors.border} ${colors.bg} p-3 md:p-4 overflow-hidden`}
+                          className={`relative text-left rounded-xl border ${colors.border} ${colors.bg} p-3 md:p-4 overflow-hidden transition-all active:scale-[0.99] ${
+                            isFilteredUser ? `ring-2 ${colors.ring} shadow-sm` : "hover:brightness-95"
+                          }`}
                         >
                           <div
-                            className={`absolute bottom-0 left-0 h-1 opacity-60`}
+                            className="absolute bottom-0 left-0 h-1 opacity-60"
                             style={{ width: `${Math.min(percent, 100)}%`, background: `hsl(var(--primary) / 0.3)` }}
                           />
                           <div className="flex items-center gap-2.5 md:gap-3">
-                            <div className={`w-9 h-9 md:w-10 md:h-10 rounded-full ${colors.bg} ${colors.text} flex items-center justify-center text-xs md:text-sm font-bold ring-2 ${colors.ring}`}>
-                              {getInitials(info.name)}
-                            </div>
+                            <UserAvatar
+                              name={info.name}
+                              avatarUrl={avatarMap[uid]}
+                              colorScheme={colors}
+                              size="md"
+                              className={`ring-2 ${colors.ring}`}
+                            />
                             <div className="flex-1 min-w-0">
                               <p className="text-sm font-medium truncate">{info.name}</p>
-                              <p className="text-xs text-muted-foreground">{info.txCount} lançamento{info.txCount !== 1 ? "s" : ""}</p>
+                              <p className="text-xs text-muted-foreground">{info.txCount} compra{info.txCount !== 1 ? "s" : ""}</p>
                             </div>
                             <div className="text-right">
                               <p className={`text-lg md:text-xl font-heading font-bold ${colors.text}`}>
@@ -1010,7 +1037,7 @@ export default function TransactionsPage() {
                               <p className="text-[10px] md:text-xs text-muted-foreground">{percent.toFixed(0)}% do total</p>
                             </div>
                           </div>
-                        </motion.div>
+                        </motion.button>
                       );
                     })}
                   </div>
@@ -1021,237 +1048,309 @@ export default function TransactionsPage() {
         </div>
       )}
 
-      {/* Statement Selector: month chips + cards of the selected month */}
-      {statements && statements.length > 0 && (
-        <div className="space-y-2.5">
-          <div className="flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-muted-foreground" />
-            <p className="text-sm font-medium text-muted-foreground">Selecione a fatura</p>
-          </div>
+      {/* Unified, Mobile-First Filters Panel */}
+      <Card className="shadow-card border-border">
+        <CardContent className="p-3.5 sm:p-4 space-y-4">
+          {/* 1. Fatura: Mês + Cartão */}
+          {statements && statements.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Calendar className="w-4 h-4 text-primary" />
+                  <p className="text-xs sm:text-sm font-semibold text-foreground">Qual fatura?</p>
+                </div>
+                {selectedMonthKey === currentMonthKey && (
+                  <Badge variant="secondary" className="text-[10px] bg-primary/10 text-primary border-primary/20">
+                    Mês atual
+                  </Badge>
+                )}
+              </div>
 
-          {/* Level 1: months */}
-          <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide -mx-4 px-4 md:mx-0 md:px-0">
-            <button
-              onClick={() => handleSelectMonth("all")}
-              className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${
-                selectedMonthKey === "all"
-                  ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
-                  : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              Todas
-            </button>
-            {monthGroups.map((g) => {
-              const isSelected = selectedMonthKey === g.key;
-              const isCurrentMonth = g.key === currentMonthKey;
-              return (
+              {/* Mobile: Compact Stepper + Select (no horizontal scroll of 12 wide buttons) */}
+              <div className="flex md:hidden items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="h-10 w-10 shrink-0 rounded-xl"
+                  disabled={!canGoOlderMonth}
+                  onClick={() => canGoOlderMonth && handleSelectMonth(monthGroups[currentMonthGroupIdx + 1].key)}
+                  title="Mês anterior"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </Button>
+
+                <Select value={selectedMonthKey} onValueChange={handleSelectMonth}>
+                  <SelectTrigger className="h-10 flex-1 rounded-xl font-semibold text-sm">
+                    <SelectValue placeholder="Escolha o mês" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Todas as faturas</SelectItem>
+                    {monthGroups.map((g) => (
+                      <SelectItem key={g.key} value={g.key}>
+                        {MONTH_NAMES_FULL[(g.month || 1) - 1]} {g.year}
+                        {g.key === currentMonthKey ? " (Atual)" : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="h-10 w-10 shrink-0 rounded-xl"
+                  disabled={!canGoNewerMonth}
+                  onClick={() => canGoNewerMonth && handleSelectMonth(monthGroups[currentMonthGroupIdx - 1].key)}
+                  title="Próximo mês"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </Button>
+              </div>
+
+              {/* Desktop: Horizontal Month Chips */}
+              <div className="hidden md:flex gap-2 overflow-x-auto pb-1 scrollbar-hide">
                 <button
-                  key={g.key}
-                  onClick={() => handleSelectMonth(g.key)}
+                  type="button"
+                  onClick={() => handleSelectMonth("all")}
                   className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${
-                    isSelected
+                    selectedMonthKey === "all"
                       ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
-                      : isCurrentMonth
-                        ? "border-primary/40 bg-primary/5 text-foreground hover:bg-primary/10"
-                        : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
+                      : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
                   }`}
                 >
-                  {MONTH_NAMES_FULL[(g.month || 1) - 1]} {g.year}
-                  {isCurrentMonth && (
-                    <span className={`text-[10px] font-bold uppercase tracking-wide rounded-full px-1.5 py-0.5 ${
-                      isSelected ? "bg-primary text-primary-foreground" : "bg-primary/15 text-primary"
-                    }`}>
-                      Atual
-                    </span>
-                  )}
+                  <Layers className="w-3.5 h-3.5" />
+                  Todas
                 </button>
-              );
-            })}
-          </div>
+                {monthGroups.map((g) => {
+                  const isSelected = selectedMonthKey === g.key;
+                  const isCurrentMonth = g.key === currentMonthKey;
+                  return (
+                    <button
+                      type="button"
+                      key={g.key}
+                      onClick={() => handleSelectMonth(g.key)}
+                      className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${
+                        isSelected
+                          ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
+                          : isCurrentMonth
+                            ? "border-primary/40 bg-primary/5 text-foreground hover:bg-primary/10"
+                            : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
+                      }`}
+                    >
+                      {MONTH_NAMES_FULL[(g.month || 1) - 1]} {g.year}
+                      {isCurrentMonth && (
+                        <span className={`text-[10px] font-bold uppercase tracking-wide rounded-full px-1.5 py-0.5 ${
+                          isSelected ? "bg-primary text-primary-foreground" : "bg-primary/15 text-primary"
+                        }`}>
+                          Atual
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
 
-          {/* Level 2: cards within the selected month */}
-          {selectedMonthKey !== "all" && (
-            <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide -mx-4 px-4 md:mx-0 md:px-0">
-              {(monthGroups.find((g) => g.key === selectedMonthKey)?.statements || []).map((s: any) => {
-                const isSelected = selectedStatement === s.id;
-                return (
-                  <motion.button
-                    key={s.id}
-                    whileTap={{ scale: 0.97 }}
-                    onClick={() => setSelectedStatement(s.id)}
-                    className={`relative flex-shrink-0 inline-flex items-center gap-2 rounded-xl border-2 px-3.5 py-2 text-left transition-all duration-200 ${
-                      isSelected
-                        ? "border-primary bg-primary/10 shadow-md ring-1 ring-primary/20"
-                        : "border-border bg-card hover:border-muted-foreground/30 hover:bg-muted/40"
-                    }`}
-                  >
-                    <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                      isSelected ? "gradient-primary" : "bg-muted"
-                    }`}>
-                      <CreditCard className={`w-3.5 h-3.5 ${isSelected ? "text-white" : "text-muted-foreground"}`} />
-                    </div>
-                    <span className={`text-sm font-bold truncate ${isSelected ? "text-primary" : "text-foreground"}`}>
-                      {s.credit_cards?.name}
-                    </span>
-                    {isSelected && (
-                      <motion.div
-                        layoutId="statement-indicator"
-                        className="absolute bottom-0 left-2 right-2 h-0.5 rounded-full bg-primary"
-                      />
-                    )}
-                  </motion.button>
-                );
-              })}
+              {/* Cards of the selected month */}
+              {selectedMonthKey !== "all" && (
+                <div className="flex gap-2 overflow-x-auto pb-0.5 scrollbar-hide">
+                  {(monthGroups.find((g) => g.key === selectedMonthKey)?.statements || []).map((s: any) => {
+                    const isSelected = selectedStatement === s.id;
+                    return (
+                      <motion.button
+                        type="button"
+                        key={s.id}
+                        whileTap={{ scale: 0.97 }}
+                        onClick={() => setSelectedStatement(s.id)}
+                        className={`relative flex-1 sm:flex-initial sm:flex-shrink-0 inline-flex items-center justify-center sm:justify-start gap-2 rounded-xl border-2 px-3.5 py-2 text-left transition-all duration-200 ${
+                          isSelected
+                            ? "border-primary bg-primary/10 shadow-sm ring-1 ring-primary/20"
+                            : "border-border bg-card hover:border-muted-foreground/30 hover:bg-muted/40"
+                        }`}
+                      >
+                        <div className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                          isSelected ? "gradient-primary" : "bg-muted"
+                        }`}>
+                          <CreditCard className={`w-3.5 h-3.5 ${isSelected ? "text-white" : "text-muted-foreground"}`} />
+                        </div>
+                        <span className={`text-sm font-bold truncate ${isSelected ? "text-primary" : "text-foreground"}`}>
+                          {s.credit_cards?.name}
+                        </span>
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
-        </div>
-      )}
 
-      {/* Card Holder Filter */}
-      {cardHolders.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-2">
-            <UserCircle className="w-4 h-4 text-muted-foreground" />
-            <p className="text-sm font-medium text-muted-foreground">Responsável pelo Cartão</p>
-          </div>
-          <div className="flex gap-2 overflow-x-auto pb-1.5 scrollbar-hide -mx-4 px-4 md:mx-0 md:px-0">
-            <motion.button
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              whileTap={{ scale: 0.97 }}
-              onClick={() => setSelectedCardHolder("all")}
-              className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${
-                selectedCardHolder === "all"
-                  ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
-                  : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              Todos
-            </motion.button>
-            {cardHolders.map((holder, idx) => {
-              const colors = USER_COLORS[idx % USER_COLORS.length];
-              const isSelected = selectedCardHolder === holder;
-              const holderCount = rawTransactions?.filter((t: any) => t.card_holder === holder).length || 0;
-              return (
-                <motion.button
-                  key={holder}
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: Math.min(idx * 0.03, 0.15) }}
-                  whileTap={{ scale: 0.97 }}
-                  onClick={() => setSelectedCardHolder(isSelected ? "all" : holder)}
-                  className={`flex-shrink-0 inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${
-                    isSelected
-                      ? `${colors.border} ${colors.bg} ${colors.text} shadow-sm ring-1 ${colors.ring}`
-                      : "border-border bg-card text-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
+          {/* 2. Quem comprou? (Primary People Filter with Photos) */}
+          {(assignedUsers.length > 0 || unassignedActionableCount > 0) && (
+            <div className="space-y-2 pt-3 border-t border-border/60">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <ShoppingBag className="w-4 h-4 text-primary" />
+                  <p className="text-xs sm:text-sm font-semibold text-foreground">Quem comprou?</p>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShowPhotosDialog(true)}
+                  className="h-7 px-2 text-xs text-muted-foreground hover:text-primary"
+                >
+                  <Camera className="w-3.5 h-3.5 mr-1" />
+                  {role === "admin" ? "Fotos das pessoas" : "Minha foto"}
+                </Button>
+              </div>
+
+              <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide -mx-1 px-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedAssignedUser("all")}
+                  className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 min-h-[38px] text-xs sm:text-sm font-medium border-2 transition-all duration-200 ${
+                    selectedAssignedUser === "all"
+                      ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
+                      : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
                   }`}
                 >
-                  <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                    isSelected ? `${colors.bg} ${colors.text}` : "bg-muted text-muted-foreground"
-                  }`}>
-                    {getInitials(holder)}
-                  </span>
-                  <span className="whitespace-nowrap">
-                    {holder.split(" ").slice(0, 2).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(" ")}
-                  </span>
-                  <span className={`text-xs px-1.5 py-0.5 rounded-full ${
-                    isSelected ? `${colors.bg} ${colors.text}` : "bg-muted text-muted-foreground"
-                  }`}>
-                    {holderCount}
-                  </span>
-                </motion.button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                  <Users className="w-3.5 h-3.5" />
+                  Todos
+                </button>
 
-      {/* Assigned User Filter */}
-      {(assignedUsers.length > 0 || rawTransactions?.some((t: any) => !t.transaction_assignments || t.transaction_assignments.length === 0)) && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-2">
-            <User className="w-4 h-4 text-muted-foreground" />
-            <p className="text-sm font-medium text-muted-foreground">Atribuído a</p>
-          </div>
-          <div className="flex gap-2 overflow-x-auto pb-1.5 scrollbar-hide -mx-4 px-4 md:mx-0 md:px-0">
-            <motion.button
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              whileTap={{ scale: 0.97 }}
-              onClick={() => setSelectedAssignedUser("all")}
-              className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${
-                selectedAssignedUser === "all"
-                  ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
-                  : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              Todos
-            </motion.button>
-            
-            {/* Unassigned Option */}
-            {rawTransactions?.some((t: any) => !t.transaction_assignments || t.transaction_assignments.length === 0) && (
-              <motion.button
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                whileTap={{ scale: 0.97 }}
-                onClick={() => setSelectedAssignedUser(selectedAssignedUser === "unassigned" ? "all" : "unassigned")}
-                className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${
-                  selectedAssignedUser === "unassigned"
-                    ? "border-warning bg-warning/10 text-warning shadow-sm ring-1 ring-warning/20"
-                    : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
-                }`}
-              >
-                <AlertTriangle className="w-3.5 h-3.5" />
-                Sem atribuição
-              </motion.button>
+                {unassignedActionableCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAssignedUser(selectedAssignedUser === "unassigned" ? "all" : "unassigned")}
+                    className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 min-h-[38px] text-xs sm:text-sm font-medium border-2 transition-all duration-200 ${
+                      selectedAssignedUser === "unassigned"
+                        ? "border-amber-500 bg-amber-500/15 text-amber-800 shadow-sm ring-1 ring-amber-500/20"
+                        : "border-amber-300/70 bg-amber-500/5 text-amber-800 hover:bg-amber-500/10"
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Falta definir</span>
+                    <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-900">
+                      {unassignedActionableCount}
+                    </span>
+                  </button>
+                )}
+
+                {assignedUsers.map((u, idx) => {
+                  const colors = userColorMap[u.id] || USER_COLORS[idx % USER_COLORS.length];
+                  const isSelected = selectedAssignedUser === u.id;
+                  const userCount = rawTransactions?.filter((t: any) => t.transaction_assignments?.some((a: any) => a.user_id === u.id)).length || 0;
+                  return (
+                    <button
+                      type="button"
+                      key={u.id}
+                      onClick={() => setSelectedAssignedUser(isSelected ? "all" : u.id)}
+                      className={`flex-shrink-0 inline-flex items-center gap-2 rounded-full pl-1.5 pr-3 py-1 min-h-[38px] text-xs sm:text-sm font-medium border-2 transition-all duration-200 ${
+                        isSelected
+                          ? `${colors.border} ${colors.bg} ${colors.text} shadow-sm ring-1 ${colors.ring}`
+                          : "border-border bg-card text-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
+                      }`}
+                    >
+                      <UserAvatar
+                        name={u.name}
+                        avatarUrl={avatarMap[u.id]}
+                        colorScheme={colors}
+                        size="sm"
+                      />
+                      <span className="whitespace-nowrap">{formatShortName(u.name)}</span>
+                      <span className={`text-[11px] px-1.5 py-0.5 rounded-full font-semibold ${
+                        isSelected ? `${colors.bg} ${colors.text}` : "bg-muted text-muted-foreground"
+                      }`}>
+                        {userCount}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 3. Busca + Filtro secundário "Cartão usado (titular)" */}
+          <div className="pt-3 border-t border-border/60 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2.5">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+              <Input
+                placeholder="Buscar compra ou apelido..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="pl-9 pr-8 h-10 rounded-xl"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  title="Limpar busca"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {cardHolders.length > 0 && (
+              <Select value={selectedCardHolder} onValueChange={setSelectedCardHolder}>
+                <SelectTrigger className={`h-10 sm:w-[240px] rounded-xl text-xs sm:text-sm ${
+                  selectedCardHolder !== "all" ? "border-primary bg-primary/5 text-primary font-semibold" : ""
+                }`}>
+                  <div className="flex items-center gap-2 truncate">
+                    <CreditCard className="w-4 h-4 shrink-0 text-muted-foreground" />
+                    <span className="truncate">
+                      {selectedCardHolder === "all"
+                        ? "Cartão usado: Todos"
+                        : `Cartão de ${formatShortName(selectedCardHolder)}`}
+                    </span>
+                  </div>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos os cartões / titulares</SelectItem>
+                  {cardHolders.map((holder) => {
+                    const holderCount = rawTransactions?.filter((t: any) => t.card_holder === holder).length || 0;
+                    return (
+                      <SelectItem key={holder} value={holder}>
+                        Cartão de {formatShortName(holder)} ({holderCount})
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
             )}
-
-            {assignedUsers.map((user, idx) => {
-              const colors = userColorMap[user.id] || USER_COLORS[idx % USER_COLORS.length];
-              const isSelected = selectedAssignedUser === user.id;
-              const userCount = rawTransactions?.filter((t: any) => t.transaction_assignments?.some((a: any) => a.user_id === user.id)).length || 0;
-              return (
-                <motion.button
-                  key={user.id}
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: Math.min(idx * 0.03, 0.15) }}
-                  whileTap={{ scale: 0.97 }}
-                  onClick={() => setSelectedAssignedUser(isSelected ? "all" : user.id)}
-                  className={`flex-shrink-0 inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${
-                    isSelected
-                      ? `${colors.border} ${colors.bg} ${colors.text} shadow-sm ring-1 ${colors.ring}`
-                      : "border-border bg-card text-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
-                  }`}
-                >
-                  <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                    isSelected ? `${colors.bg} ${colors.text}` : "bg-muted text-muted-foreground"
-                  }`}>
-                    {getInitials(user.name)}
-                  </span>
-                  <span className="whitespace-nowrap">
-                    {user.name.split(" ").slice(0, 2).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(" ")}
-                  </span>
-                  <span className={`text-xs px-1.5 py-0.5 rounded-full ${
-                    isSelected ? `${colors.bg} ${colors.text}` : "bg-muted text-muted-foreground"
-                  }`}>
-                    {userCount}
-                  </span>
-                </motion.button>
-              );
-            })}
           </div>
-        </div>
-      )}
 
-      {/* Search Filter */}
-      <div className="relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-        <Input placeholder="Buscar por descrição..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9 h-10 md:h-9" />
-      </div>
+          {/* Resumo de filtros ativos + Limpar em 1 toque */}
+          {hasActiveFilters && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-dashed border-border/70 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                <span>Mostrando <strong className="text-foreground">{transactions?.length ?? 0}</strong> lançamento{(transactions?.length ?? 0) !== 1 ? "s" : ""}</span>
+                {selectedAssignedUser !== "all" && (
+                  <Badge variant="secondary" className="text-[11px] gap-1 font-normal">
+                    Quem comprou: {selectedAssignedUser === "unassigned" ? "Falta definir" : formatShortName(profileMap[selectedAssignedUser] || "")}
+                  </Badge>
+                )}
+                {selectedCardHolder !== "all" && (
+                  <Badge variant="secondary" className="text-[11px] gap-1 font-normal">
+                    Cartão de {formatShortName(selectedCardHolder)}
+                  </Badge>
+                )}
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={clearAllFilters}
+                className="h-7 px-2.5 text-xs text-primary hover:text-primary"
+              >
+                <RotateCcw className="w-3 h-3 mr-1" />
+                Limpar filtros
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Selection controls */}
       {transactions && transactions.length > 0 && (
@@ -1310,10 +1409,10 @@ export default function TransactionsPage() {
                   <th className="text-left p-3 font-medium text-muted-foreground whitespace-nowrap">Data</th>
                   <th className="text-left p-3 font-medium text-muted-foreground">Descrição</th>
                   <th className="text-left p-3 font-medium text-muted-foreground">Apelido</th>
-                  <th className="text-left p-3 font-medium text-muted-foreground whitespace-nowrap">Responsável pelo Cartão</th>
+                  <th className="text-left p-3 font-medium text-muted-foreground whitespace-nowrap">Cartão usado</th>
                   <th className="text-left p-3 font-medium text-muted-foreground whitespace-nowrap">Tipo</th>
                   <th className="text-left p-3 font-medium text-muted-foreground whitespace-nowrap">Categoria</th>
-                  <th className="text-left p-3 font-medium text-muted-foreground whitespace-nowrap">Atribuído a</th>
+                  <th className="text-left p-3 font-medium text-muted-foreground whitespace-nowrap">Quem comprou</th>
                   <th className="text-right p-3 font-medium text-muted-foreground whitespace-nowrap">Valor</th>
                   <th className="text-center p-3 font-medium text-muted-foreground whitespace-nowrap w-44">Ações</th>
                 </tr>
@@ -1389,20 +1488,29 @@ export default function TransactionsPage() {
                         </td>
                         <td className="p-3 whitespace-nowrap">
                           {t.card_holder ? (
-                            <div className="flex items-center gap-1.5">
-                              <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                                (() => {
-                                  const holderIdx = cardHolders.indexOf(t.card_holder);
-                                  const colors = USER_COLORS[holderIdx >= 0 ? holderIdx % USER_COLORS.length : 0];
-                                  return `${colors.bg} ${colors.text}`;
-                                })()
-                              }`}>
-                                {getInitials(t.card_holder)}
-                              </span>
-                              <span className="text-xs font-medium truncate max-w-[120px]">
-                                {t.card_holder.split(" ").slice(0, 2).map((w: string) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(" ")}
-                              </span>
-                            </div>
+                            (() => {
+                              const matchedUid = matchCardHolderToProfile(t.card_holder, profileMap);
+                              const holderIdx = cardHolders.indexOf(t.card_holder);
+                              const colors = matchedUid
+                                ? userColorMap[matchedUid] || USER_COLORS[0]
+                                : USER_COLORS[holderIdx >= 0 ? holderIdx % USER_COLORS.length : 0];
+                              return (
+                                <div className="flex items-center gap-1.5 text-muted-foreground">
+                                  <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="text-xs font-medium truncate max-w-[130px]" title={t.card_holder}>
+                                    {formatShortName(t.card_holder)}
+                                  </span>
+                                  {matchedUid && avatarMap[matchedUid] && (
+                                    <UserAvatar
+                                      name={profileMap[matchedUid] || t.card_holder}
+                                      avatarUrl={avatarMap[matchedUid]}
+                                      colorScheme={colors}
+                                      size="xs"
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })()
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}
@@ -1426,11 +1534,14 @@ export default function TransactionsPage() {
                                 return (
                                   <div
                                     key={idx}
-                                    className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs ${colors.bg} ${colors.border} border`}
+                                    className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2.5 py-0.5 text-xs ${colors.bg} ${colors.border} border`}
                                   >
-                                    <span className={`w-5 h-5 rounded-full ${colors.bg} ${colors.text} flex items-center justify-center text-[10px] font-bold`}>
-                                      {getInitials(name)}
-                                    </span>
+                                    <UserAvatar
+                                      name={name}
+                                      avatarUrl={avatarMap[a.user_id]}
+                                      colorScheme={colors}
+                                      size="xs"
+                                    />
                                     <span className="font-medium">{name.split(" ")[0]}</span>
                                     <span className={`${colors.text} font-semibold`}>
                                       R$ {Number(a.share_amount).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
@@ -1443,10 +1554,10 @@ export default function TransactionsPage() {
                             t.type !== "payment" ? (
                               <button
                                 onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description })}
-                                className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary transition-colors cursor-pointer border border-dashed border-muted-foreground/30 hover:border-primary/40 rounded-full px-2.5 py-1"
+                                className="inline-flex items-center gap-1 text-xs text-amber-700 hover:text-primary transition-colors cursor-pointer border border-dashed border-amber-500/40 bg-amber-500/5 hover:border-primary/40 rounded-full px-2.5 py-1 font-medium"
                               >
                                 <User className="w-3 h-3" />
-                                <span>Atribuir</span>
+                                <span>Quem comprou?</span>
                               </button>
                             ) : (
                               <span className="text-muted-foreground">—</span>
@@ -1527,7 +1638,7 @@ export default function TransactionsPage() {
                               size="icon"
                               className="h-7 w-7 shrink-0"
                               onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description })}
-                              title="Atribuir usuário"
+                              title="Definir quem comprou"
                             >
                               <User className="w-3.5 h-3.5 text-primary" />
                             </Button>
@@ -1599,8 +1710,8 @@ export default function TransactionsPage() {
                   onClick={() => setShowBulkAssign(true)}
                 >
                   <UserPlus className="w-3.5 h-3.5 sm:mr-1.5" />
-                  <span className="hidden sm:inline">Atribuir Responsável</span>
-                  <span className="sm:hidden ml-1.5">Atribuir</span>
+                  <span className="hidden sm:inline">Definir quem comprou</span>
+                  <span className="sm:hidden ml-1.5">Quem comprou</span>
                 </Button>
 
                 <Button
@@ -1655,12 +1766,18 @@ export default function TransactionsPage() {
         profileMap={profileMap}
       />
 
+      <UserPhotosDialog
+        open={showPhotosDialog}
+        onOpenChange={setShowPhotosDialog}
+      />
+
       <BatchRecoverModal
         open={showBatchRecover}
         onOpenChange={setShowBatchRecover}
         statementId={selectedStatement && selectedStatement !== "all" ? selectedStatement : null}
         transactions={rawTransactions || []}
         profileMap={profileMap}
+        avatarMap={avatarMap}
         currentUserId={currentUser?.id}
         userRole={role}
         onAssignTransaction={(tx) => {
@@ -1733,10 +1850,10 @@ export default function TransactionsPage() {
                 <>
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground mb-1.5">
                     <span className="font-medium">
-                      {progressStats.withAssignment} de {progressStats.total} atribuídos
+                      {progressStats.withAssignment} de {progressStats.total} com comprador definido
                     </span>
                     <span className="font-semibold text-foreground">
-                      {assignedPct}% atribuído
+                      {assignedPct}% preenchido
                     </span>
                   </div>
                   <div className="h-1.5 rounded-full bg-muted overflow-hidden mb-3">
@@ -1761,15 +1878,15 @@ export default function TransactionsPage() {
                 onClick={() => setSelectedFillFilter(selectedFillFilter === "no-assignment" ? "all" : "no-assignment")}
                 className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium border transition-all ${
                   selectedFillFilter === "no-assignment"
-                    ? "border-violet-400 bg-violet-50 text-violet-800 shadow-sm"
+                    ? "border-amber-400 bg-amber-50 text-amber-900 shadow-sm"
                     : "border-border bg-muted/40 text-muted-foreground active:bg-muted"
                 }`}
               >
                 <ClipboardList className="w-3.5 h-3.5 shrink-0" />
-                <span>Sem atribuição</span>
+                <span>Falta definir quem comprou</span>
                 <span className={`min-w-[20px] h-5 rounded-full text-[10px] font-bold flex items-center justify-center px-1.5 ${
                   progressStats.noAssignment > 0
-                    ? selectedFillFilter === "no-assignment" ? "bg-violet-200 text-violet-900" : "bg-violet-100 text-violet-700"
+                    ? selectedFillFilter === "no-assignment" ? "bg-amber-200 text-amber-900" : "bg-amber-100 text-amber-800"
                     : "bg-emerald-100 text-emerald-700"
                 }`}>
                   {progressStats.noAssignment}

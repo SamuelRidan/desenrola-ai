@@ -53,7 +53,7 @@ export default function UserDashboard() {
   const { data: profiles = [] } = useQuery({
     queryKey: ["all-profiles"],
     queryFn: async () => {
-      const { data, error } = await supabase.from("profiles").select("user_id, full_name");
+      const { data, error } = await supabase.from("profiles").select("user_id, full_name, avatar_url");
       if (error) throw error;
       return data ?? [];
     },
