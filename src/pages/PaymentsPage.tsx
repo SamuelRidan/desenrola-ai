@@ -128,12 +128,13 @@ export default function PaymentsPage() {
         .order("month", { ascending: false });
 
       if (result.error) {
-        result = await supabase
+        const fallback = await supabase
           .from("statements")
           .select("*, credit_cards(name)")
           .eq("status", "completed")
           .order("year", { ascending: false })
           .order("month", { ascending: false });
+        return (fallback.data ?? []) as unknown as StatementWithCard[];
       }
 
       return (result.data ?? []) as StatementWithCard[];

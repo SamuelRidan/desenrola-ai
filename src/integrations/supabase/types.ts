@@ -359,6 +359,47 @@ export type Database = {
           },
         ]
       }
+      transaction_validations: {
+        Row: {
+          created_at: string
+          id: string
+          notes: string | null
+          status: string
+          transaction_id: string
+          updated_at: string
+          user_id: string
+          validated_at: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          notes?: string | null
+          status: string
+          transaction_id: string
+          updated_at?: string
+          user_id: string
+          validated_at?: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          notes?: string | null
+          status?: string
+          transaction_id?: string
+          updated_at?: string
+          user_id?: string
+          validated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "transaction_validations_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       transactions: {
         Row: {
           alias: string | null

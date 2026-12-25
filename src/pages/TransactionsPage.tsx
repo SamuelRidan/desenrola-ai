@@ -19,6 +19,8 @@ import AddTransactionDialog from "@/components/AddTransactionDialog";
 import BulkAssignDialog from "@/components/BulkAssignDialog";
 import InstallmentModal, { parseInstallment } from "@/components/InstallmentModal";
 import RecoverAliasModal, { canRecoverHistory } from "@/components/RecoverAliasModal";
+import BatchRecoverModal from "@/components/BatchRecoverModal";
+import { fetchValidationsForTransactions, type TransactionValidation } from "@/lib/transaction-validations";
 
 const USER_COLORS = [
   { bg: "bg-violet-500/15", text: "text-violet-600", border: "border-violet-500/25", ring: "ring-violet-500/20" },
@@ -69,6 +71,7 @@ export default function TransactionsPage() {
   const [selectedFillFilter, setSelectedFillFilter] = useState<"all" | "no-alias" | "no-assignment">("all");
   const [editingAmountId, setEditingAmountId] = useState<string | null>(null);
   const [amountValue, setAmountValue] = useState("");
+  const [showBatchRecover, setShowBatchRecover] = useState(false);
 
   const { data: statements } = useQuery({
     queryKey: ["statements-list"],
@@ -173,6 +176,32 @@ export default function TransactionsPage() {
       return data ?? [];
     },
   });
+
+  const actionableTxIds = useMemo(() => {
+    if (!rawTransactions) return [];
+    return rawTransactions
+      .filter((t: any) => (t.type || "purchase") !== "payment" && Number(t.amount) > 0)
+      .map((t: any) => t.id as string);
+  }, [rawTransactions]);
+
+  const { data: validationsData } = useQuery({
+    queryKey: ["transaction-validations", effectiveStatement, actionableTxIds.length],
+    queryFn: async () => fetchValidationsForTransactions(actionableTxIds),
+    enabled: actionableTxIds.length > 0,
+  });
+
+  const validationsByTx = useMemo(() => {
+    const map: Record<string, TransactionValidation[]> = {};
+    for (const v of validationsData?.rows ?? []) {
+      if (!map[v.transaction_id]) map[v.transaction_id] = [];
+      map[v.transaction_id].push(v);
+    }
+    return map;
+  }, [validationsData]);
+
+  const rejectedValidationCount = useMemo(() => {
+    return (validationsData?.rows ?? []).filter((v) => v.status === "rejected").length;
+  }, [validationsData]);
 
   const markReviewed = useMutation({
     mutationFn: async (id: string) => {
@@ -329,7 +358,7 @@ export default function TransactionsPage() {
 
   // Progress stats — count items needing attention (based on rawTransactions, ignoring filters)
   const progressStats = useMemo(() => {
-    if (!rawTransactions) return { total: 0, withAlias: 0, withAssignment: 0, noAlias: 0, noAssignment: 0 };
+    if (!rawTransactions) return { total: 0, withAlias: 0, withAssignment: 0, noAlias: 0, noAssignment: 0, partialAssignment: 0 };
     const actionable = rawTransactions.filter((t: any) => {
       const type = t.type || "purchase";
       return type !== "payment" && Number(t.amount) > 0;
@@ -337,12 +366,19 @@ export default function TransactionsPage() {
     const total = actionable.length;
     const withAlias = actionable.filter((t: any) => !!t.alias).length;
     const withAssignment = actionable.filter((t: any) => t.transaction_assignments && t.transaction_assignments.length > 0).length;
+    const partialAssignment = actionable.filter((t: any) => {
+      const assigns = t.transaction_assignments || [];
+      if (assigns.length === 0) return false;
+      const sum = assigns.reduce((s: number, a: any) => s + (Number(a.share_amount) || 0), 0);
+      return sum < Number(t.amount) - 0.05;
+    }).length;
     return {
       total,
       withAlias,
       withAssignment,
       noAlias: total - withAlias,
       noAssignment: total - withAssignment,
+      partialAssignment,
     };
   }, [rawTransactions]);
 
@@ -700,6 +736,25 @@ export default function TransactionsPage() {
           </button>
         ) : null}
 
+        {(() => {
+          const txVals = validationsByTx[t.id] || [];
+          const rejected = txVals.filter((v) => v.status === "rejected");
+          if (rejected.length === 0) return null;
+          return (
+            <div className="flex flex-wrap gap-1">
+              {rejected.map((v) => (
+                <span
+                  key={v.user_id}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium bg-rose-500/10 text-rose-700 border border-rose-500/25"
+                >
+                  <X className="w-2.5 h-2.5" />
+                  {role === "admin" ? `${(profileMap[v.user_id] || "Usuário").split(" ")[0]}: Não é meu` : "Marcado: Não é meu"}
+                </span>
+              ))}
+            </div>
+          );
+        })()}
+
         <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-border/50">
           {canRecoverHistory(t.description || "") && (
             <Button
@@ -765,6 +820,36 @@ export default function TransactionsPage() {
               <Download className="w-4 h-4 mr-1" />
               <span className="hidden sm:inline">Exportar Excel</span>
               <span className="sm:hidden">Excel</span>
+            </Button>
+          )}
+          {selectedStatement && selectedStatement !== "all" && (progressStats.noAssignment > 0 || progressStats.partialAssignment > 0 || progressStats.noAlias > 0 || (validationsData?.rows?.length ?? 0) > 0) && (
+            <Button
+              onClick={() => setShowBatchRecover(true)}
+              size="sm"
+              variant="outline"
+              className={`relative ${
+                role === "admin" && rejectedValidationCount > 0
+                  ? "border-rose-300 bg-rose-50/80 text-rose-800 hover:bg-rose-100 hover:text-rose-900"
+                  : "border-amber-300 bg-amber-50/80 text-amber-800 hover:bg-amber-100 hover:text-amber-900"
+              }`}
+              title={
+                role === "admin"
+                  ? "Ver validações de todos os usuários e sugerir atribuições em lote"
+                  : "Validar sugestões do histórico para confirmar o que pertence a você"
+              }
+            >
+              <History className={`w-4 h-4 mr-1 ${role === "admin" && rejectedValidationCount > 0 ? "text-rose-600" : "text-amber-600"}`} />
+              <span className="hidden sm:inline">{role === "admin" ? "Recuperar em Lote" : "Validar Histórico"}</span>
+              <span className="sm:hidden">{role === "admin" ? "Lote" : "Validar"}</span>
+              {(progressStats.noAssignment + progressStats.partialAssignment > 0 || (role === "admin" && rejectedValidationCount > 0)) && (
+                <span className={`absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] rounded-full text-white text-[10px] font-bold flex items-center justify-center px-1 ${
+                  role === "admin" && rejectedValidationCount > 0 ? "bg-rose-500" : "bg-amber-500"
+                }`}>
+                  {role === "admin" && rejectedValidationCount > 0
+                    ? rejectedValidationCount
+                    : progressStats.noAssignment + progressStats.partialAssignment}
+                </span>
+              )}
             </Button>
           )}
           {installmentCount > 0 && (
@@ -1367,6 +1452,24 @@ export default function TransactionsPage() {
                               <span className="text-muted-foreground">—</span>
                             )
                           )}
+                          {(() => {
+                            const txVals = validationsByTx[t.id] || [];
+                            const rejected = txVals.filter((v) => v.status === "rejected");
+                            if (rejected.length === 0) return null;
+                            return (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {rejected.map((v) => (
+                                  <span
+                                    key={v.user_id}
+                                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium bg-rose-500/10 text-rose-700 border border-rose-500/25"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                    {role === "admin" ? `${(profileMap[v.user_id] || "Usuário").split(" ")[0]}: Não é meu` : "Marcado: Não é meu"}
+                                  </span>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className={`p-3 text-right font-heading font-semibold whitespace-nowrap ${t.type === "payment" ? "text-green-600" : t.type === "interest" ? "text-destructive" : ""}`}>
                           {editingAmountId === t.id ? (
@@ -1550,6 +1653,20 @@ export default function TransactionsPage() {
         onOpenChange={(open) => { if (!open) setRecoverAliasTx(null); }}
         transaction={recoverAliasTx}
         profileMap={profileMap}
+      />
+
+      <BatchRecoverModal
+        open={showBatchRecover}
+        onOpenChange={setShowBatchRecover}
+        statementId={selectedStatement && selectedStatement !== "all" ? selectedStatement : null}
+        transactions={rawTransactions || []}
+        profileMap={profileMap}
+        currentUserId={currentUser?.id}
+        userRole={role}
+        onAssignTransaction={(tx) => {
+          setShowBatchRecover(false);
+          setAssignTx(tx);
+        }}
       />
 
       {/* Delete confirmation dialog */}
