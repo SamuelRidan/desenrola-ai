@@ -18,7 +18,7 @@ import { useProfiles, USER_COLORS, getInitials } from "@/hooks/useProfiles";
 import UserAvatar from "@/components/UserAvatar";
 import UserPhotosDialog from "@/components/UserPhotosDialog";
 import { matchCardHolderToProfile } from "@/lib/batch-recover";
-import AssignTransactionDialog from "@/components/AssignTransactionDialog";
+import AssignTransactionDialog, { type AssignableTransaction } from "@/components/AssignTransactionDialog";
 import AddTransactionDialog from "@/components/AddTransactionDialog";
 import BulkAssignDialog from "@/components/BulkAssignDialog";
 import InstallmentModal, { parseInstallment } from "@/components/InstallmentModal";
@@ -53,7 +53,7 @@ export default function TransactionsPage() {
   const [selectedStatement, setSelectedStatement] = useState<string>("");
   const [selectedCardHolder, setSelectedCardHolder] = useState<string>("all");
   const [selectedAssignedUser, setSelectedAssignedUser] = useState<string>("all");
-  const [assignTx, setAssignTx] = useState<{ id: string; amount: number; description: string } | null>(null);
+  const [assignTx, setAssignTx] = useState<AssignableTransaction | null>(null);
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [selectedTxIds, setSelectedTxIds] = useState<Set<string>>(new Set());
   const [showBulkAssign, setShowBulkAssign] = useState(false);
@@ -721,9 +721,18 @@ export default function TransactionsPage() {
               const name = profileMap[a.user_id] || "—";
               const colors = userColorMap[a.user_id] || USER_COLORS[0];
               return (
-                <div
+                <button
+                  type="button"
                   key={idx}
-                  className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2.5 py-1 text-xs ${colors.bg} ${colors.border} border`}
+                  onClick={() =>
+                    setAssignTx({
+                      id: t.id,
+                      amount: Number(t.amount),
+                      description: t.alias || t.description,
+                      initialMode: t.transaction_assignments.length > 1 ? "split" : "single",
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2.5 py-1 text-xs ${colors.bg} ${colors.border} border active:scale-95 transition-transform`}
                 >
                   <UserAvatar
                     name={name}
@@ -735,7 +744,7 @@ export default function TransactionsPage() {
                   <span className={`${colors.text} font-semibold`}>
                     R$ {Number(a.share_amount).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
                   </span>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -784,7 +793,7 @@ export default function TransactionsPage() {
             variant="ghost"
             size="sm"
             className="h-9 text-xs flex items-center justify-center gap-1.5"
-            onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description })}
+            onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description, initialMode: "single" })}
           >
             <User className="w-3.5 h-3.5 text-primary shrink-0" />
             Quem comprou
@@ -793,7 +802,7 @@ export default function TransactionsPage() {
             variant="ghost"
             size="sm"
             className="h-9 text-xs flex items-center justify-center gap-1.5"
-            onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description })}
+            onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description, initialMode: "split" })}
           >
             <Scissors className="w-3.5 h-3.5 text-primary shrink-0" />
             Dividir
@@ -1532,9 +1541,19 @@ export default function TransactionsPage() {
                                 const name = profileMap[a.user_id] || "—";
                                 const colors = userColorMap[a.user_id] || USER_COLORS[0];
                                 return (
-                                  <div
+                                  <button
+                                    type="button"
                                     key={idx}
-                                    className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2.5 py-0.5 text-xs ${colors.bg} ${colors.border} border`}
+                                    onClick={() =>
+                                      setAssignTx({
+                                        id: t.id,
+                                        amount: Number(t.amount),
+                                        description: t.alias || t.description,
+                                        initialMode: t.transaction_assignments.length > 1 ? "split" : "single",
+                                      })
+                                    }
+                                    title="Clique para alterar quem comprou ou dividir"
+                                    className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2.5 py-0.5 text-xs ${colors.bg} ${colors.border} border hover:brightness-95 transition-all cursor-pointer`}
                                   >
                                     <UserAvatar
                                       name={name}
@@ -1546,7 +1565,7 @@ export default function TransactionsPage() {
                                     <span className={`${colors.text} font-semibold`}>
                                       R$ {Number(a.share_amount).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
                                     </span>
-                                  </div>
+                                  </button>
                                 );
                               })}
                             </div>
@@ -1637,7 +1656,7 @@ export default function TransactionsPage() {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7 shrink-0"
-                              onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description })}
+                              onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description, initialMode: "single" })}
                               title="Definir quem comprou"
                             >
                               <User className="w-3.5 h-3.5 text-primary" />
@@ -1646,7 +1665,7 @@ export default function TransactionsPage() {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7 shrink-0"
-                              onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description })}
+                              onClick={() => setAssignTx({ id: t.id, amount: Number(t.amount), description: t.alias || t.description, initialMode: "split" })}
                               title="Dividir despesa"
                             >
                               <Scissors className="w-3.5 h-3.5 text-primary" />

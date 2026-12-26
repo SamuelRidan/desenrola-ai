@@ -1,4 +1,4 @@
-const CACHE_NAME = "desenrola-ai-shell-v2";
+const CACHE_NAME = "desenrola-ai-shell-v3";
 const PRECACHE_URLS = [
   "./",
   "./manifest.webmanifest",

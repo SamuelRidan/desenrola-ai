@@ -5,11 +5,32 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
-import { Users, Scissors, Check, AlertTriangle, UserX } from "lucide-react";
+import {
+  Users,
+  User,
+  Scissors,
+  Check,
+  AlertTriangle,
+  UserX,
+  Lock,
+  Unlock,
+  Wand2,
+  Loader2,
+} from "lucide-react";
 import { useProfiles, USER_COLORS } from "@/hooks/useProfiles";
 import UserAvatar from "@/components/UserAvatar";
+import {
+  distributeDifferenceFormatted,
+  formatAmountToInput,
+  formatCentsToInput,
+  fromCents,
+  parseInputToCents,
+  rebalanceAfterManualEdit,
+  splitAmountEvenlyFormatted,
+  splitCentsEvenly,
+  toCents,
+} from "@/lib/split-utils";
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
@@ -28,21 +49,42 @@ interface Assignment {
   share_amount: number;
 }
 
+export type AssignMode = "single" | "split";
+
+export interface AssignableTransaction {
+  id: string;
+  amount: number;
+  description: string;
+  initialMode?: AssignMode;
+}
+
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  transaction: { id: string; amount: number; description: string } | null;
+  transaction: AssignableTransaction | null;
 }
 
-export default function AssignTransactionDialog({ open, onOpenChange, transaction }: Props) {
+export default function AssignTransactionDialog({
+  open,
+  onOpenChange,
+  transaction,
+}: Props) {
   const isMobile = useIsMobile();
   const queryClient = useQueryClient();
+  const [mode, setMode] = useState<AssignMode>("single");
   const [selectedUsers, setSelectedUsers] = useState<string[]>([]);
   const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const [lockedUsers, setLockedUsers] = useState<Set<string>>(new Set());
 
   const { profiles, userColorMap } = useProfiles(open);
 
-  const { data: existingAssignments } = useQuery({
+  const totalCents = useMemo(
+    () => (transaction ? toCents(transaction.amount) : 0),
+    [transaction]
+  );
+  const targetAmount = useMemo(() => fromCents(totalCents), [totalCents]);
+
+  const { data: existingAssignments, isFetching: isLoadingExisting } = useQuery({
     queryKey: ["assignments", transaction?.id],
     queryFn: async () => {
       if (!transaction) return [];
@@ -55,83 +97,221 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
     enabled: !!transaction && open,
   });
 
+  // Set initial mode immediately on open based on caller button ("Quem comprou" vs "Dividir")
   useEffect(() => {
+    if (!open || !transaction) return;
+    setMode(transaction.initialMode ?? "single");
+    setLockedUsers(new Set());
+  }, [open, transaction]);
+
+  // Hydrate existing assignments when loaded
+  useEffect(() => {
+    if (!open || !transaction) return;
+
     if (existingAssignments && existingAssignments.length > 0) {
       const users = existingAssignments.map((a) => a.user_id);
       const amts: Record<string, string> = {};
       existingAssignments.forEach((a) => {
-        amts[a.user_id] = String(a.share_amount);
+        amts[a.user_id] = formatAmountToInput(Number(a.share_amount));
       });
       setSelectedUsers(users);
       setAmounts(amts);
+      setLockedUsers(new Set());
+
+      // If transaction is already split between 2+ people, show split mode automatically
+      if (existingAssignments.length > 1) {
+        setMode("split");
+      } else if (transaction.initialMode) {
+        setMode(transaction.initialMode);
+      }
     } else {
       setSelectedUsers([]);
       setAmounts({});
+      setLockedUsers(new Set());
     }
-  }, [existingAssignments, open]);
+  }, [existingAssignments, open, transaction]);
 
-  const toggleUser = (userId: string) => {
-    setSelectedUsers((prev) => {
-      let next: string[];
-      if (prev.includes(userId)) {
-        next = prev.filter((u) => u !== userId);
-      } else {
-        next = [...prev, userId];
-      }
-      // Auto-split equally among selected users
-      if (transaction && next.length > 0) {
-        const share = (Math.abs(transaction.amount) / next.length).toFixed(2);
-        const newAmounts: Record<string, string> = {};
-        next.forEach((uid) => {
-          newAmounts[uid] = share;
-        });
-        setAmounts(newAmounts);
-      } else {
-        setAmounts({});
-      }
-      return next;
-    });
-  };
+  const switchMode = (nextMode: AssignMode) => {
+    setMode(nextMode);
+    setLockedUsers(new Set());
 
-  const splitEvenly = () => {
-    if (!transaction || selectedUsers.length === 0) return;
-    const share = (transaction.amount / selectedUsers.length).toFixed(2);
-    const newAmounts: Record<string, string> = {};
-    selectedUsers.forEach((uid) => {
-      newAmounts[uid] = share;
-    });
-    setAmounts(newAmounts);
+    if (nextMode === "single" && selectedUsers.length > 1) {
+      const firstUser = selectedUsers[0];
+      setSelectedUsers([firstUser]);
+      setAmounts({ [firstUser]: formatCentsToInput(totalCents) });
+    } else if (nextMode === "split" && selectedUsers.length === 1) {
+      const onlyUser = selectedUsers[0];
+      setAmounts({ [onlyUser]: formatCentsToInput(totalCents) });
+    }
   };
 
   const assignToSingle = (userId: string) => {
     if (!transaction) return;
     setSelectedUsers([userId]);
-    setAmounts({ [userId]: String(transaction.amount.toFixed(2)) });
+    setAmounts({ [userId]: formatCentsToInput(totalCents) });
+    setLockedUsers(new Set());
   };
 
   const clearAll = () => {
     setSelectedUsers([]);
     setAmounts({});
+    setLockedUsers(new Set());
   };
+
+  const toggleSplitUser = (userId: string) => {
+    if (!transaction) return;
+
+    const isRemoving = selectedUsers.includes(userId);
+    const nextUsers = isRemoving
+      ? selectedUsers.filter((u) => u !== userId)
+      : [...selectedUsers, userId];
+
+    if (nextUsers.length === 0) {
+      setSelectedUsers([]);
+      setAmounts({});
+      setLockedUsers(new Set());
+      return;
+    }
+
+    // Keep valid locks for remaining users if there is still at least one unlocked user to absorb remainder
+    const nextLocked = new Set(
+      Array.from(lockedUsers).filter((uid) => nextUsers.includes(uid))
+    );
+    const unlockedUsers = nextUsers.filter((uid) => !nextLocked.has(uid));
+
+    let lockedSum = 0;
+    nextUsers.forEach((uid) => {
+      if (nextLocked.has(uid)) {
+        lockedSum += parseInputToCents(amounts[uid]);
+      }
+    });
+
+    if (nextLocked.size > 0 && unlockedUsers.length > 0 && lockedSum <= totalCents) {
+      const remaining = totalCents - lockedSum;
+      const unlockedShares = splitCentsEvenly(remaining, unlockedUsers);
+      const nextAmounts: Record<string, string> = {};
+      nextUsers.forEach((uid) => {
+        nextAmounts[uid] = nextLocked.has(uid)
+          ? amounts[uid] || "0,00"
+          : formatCentsToInput(unlockedShares[uid] ?? 0);
+      });
+      setSelectedUsers(nextUsers);
+      setAmounts(nextAmounts);
+      setLockedUsers(nextLocked);
+      return;
+    }
+
+    // Default: split total evenly in exact integer cents across all selected participants
+    setSelectedUsers(nextUsers);
+    setAmounts(splitAmountEvenlyFormatted(targetAmount, nextUsers));
+    setLockedUsers(new Set());
+  };
+
+  const selectAllForSplit = () => {
+    if (!transaction || profiles.length === 0) return;
+    const allIds = profiles.map((p) => p.user_id);
+    setSelectedUsers(allIds);
+    setAmounts(splitAmountEvenlyFormatted(targetAmount, allIds));
+    setLockedUsers(new Set());
+  };
+
+  const splitEvenly = () => {
+    if (!transaction || selectedUsers.length === 0) return;
+    setAmounts(splitAmountEvenlyFormatted(targetAmount, selectedUsers));
+    setLockedUsers(new Set());
+  };
+
+  const handleAmountChange = (userId: string, rawValue: string) => {
+    if (!transaction) return;
+    const { nextAmounts, nextLocked } = rebalanceAfterManualEdit({
+      totalCents,
+      selectedUsers,
+      currentAmounts: amounts,
+      editedUserId: userId,
+      newRawValue: rawValue,
+      lockedUsers,
+    });
+    setAmounts(nextAmounts);
+    setLockedUsers(nextLocked);
+  };
+
+  const handleAmountBlur = (userId: string) => {
+    setAmounts((prev) => {
+      const cents = parseInputToCents(prev[userId]);
+      return {
+        ...prev,
+        [userId]: formatCentsToInput(cents),
+      };
+    });
+  };
+
+  const toggleUserLock = (userId: string) => {
+    setLockedUsers((prev) => {
+      const next = new Set(prev);
+      if (next.has(userId)) {
+        next.delete(userId);
+      } else {
+        next.add(userId);
+      }
+      return next;
+    });
+  };
+
+  const autoFixDifference = () => {
+    if (selectedUsers.length === 0) return;
+    setAmounts((prev) =>
+      distributeDifferenceFormatted({
+        totalCents,
+        selectedUsers,
+        currentAmounts: prev,
+      })
+    );
+    setLockedUsers(new Set());
+  };
+
+  const assignedCents = useMemo(() => {
+    return selectedUsers.reduce(
+      (sum, uid) => sum + parseInputToCents(amounts[uid]),
+      0
+    );
+  }, [selectedUsers, amounts]);
+
+  const diffCents = totalCents - assignedCents;
+  const isBalanced = selectedUsers.length === 0 || diffCents === 0;
+  const percentAssigned =
+    totalCents > 0 ? Math.min(100, (assignedCents / totalCents) * 100) : 0;
+
+  const canSave =
+    !isLoadingExisting && (selectedUsers.length === 0 || diffCents === 0);
 
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!transaction) return;
+      if (selectedUsers.length > 0 && diffCents !== 0) {
+        throw new Error("O total dividido precisa bater com o valor da compra.");
+      }
 
-      await supabase
+      const { error: deleteError } = await supabase
         .from("transaction_assignments")
         .delete()
         .eq("transaction_id", transaction.id);
+      if (deleteError) throw deleteError;
 
       if (selectedUsers.length === 0) return;
 
-      const rows = selectedUsers.map((uid) => ({
-        transaction_id: transaction.id,
-        user_id: uid,
-        share_amount: parseFloat(amounts[uid] || "0"),
-      }));
+      const rows = selectedUsers
+        .map((uid) => ({
+          transaction_id: transaction.id,
+          user_id: uid,
+          share_amount: fromCents(parseInputToCents(amounts[uid])),
+        }))
+        .filter((row) => row.share_amount > 0);
 
-      const { error } = await supabase.from("transaction_assignments").insert(rows);
+      if (rows.length === 0) return;
+
+      const { error } = await supabase
+        .from("transaction_assignments")
+        .insert(rows);
       if (error) throw error;
     },
     onSuccess: () => {
@@ -140,145 +320,332 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
       queryClient.invalidateQueries({ queryKey: ["my-assignments"] });
       queryClient.invalidateQueries({ queryKey: ["monthly-expenses"] });
       queryClient.invalidateQueries({ queryKey: ["expense-split"] });
-      toast.success("Atribuições salvas!");
+      toast.success(
+        selectedUsers.length > 1
+          ? `Compra dividida entre ${selectedUsers.length} pessoas!`
+          : selectedUsers.length === 1
+          ? "Comprador salvo com sucesso!"
+          : "Atribuição removida!"
+      );
       onOpenChange(false);
     },
-    onError: () => toast.error("Erro ao salvar atribuições"),
+    onError: () => toast.error("Erro ao salvar divisão da compra"),
   });
 
-  const totalAssigned = useMemo(() => {
-    return selectedUsers.reduce((sum, uid) => {
-      const val = parseFloat(amounts[uid] || "0");
-      return sum + (isNaN(val) ? 0 : val);
-    }, 0);
-  }, [selectedUsers, amounts]);
+  if (!transaction) return null;
 
-  const diff = transaction ? transaction.amount - totalAssigned : 0;
-  const isBalanced = Math.abs(diff) < 0.01;
-  const percentAssigned = transaction && transaction.amount > 0 ? (totalAssigned / transaction.amount) * 100 : 0;
+  const allProfilesSelected =
+    profiles.length > 0 && selectedUsers.length === profiles.length;
 
-  // Shared form content used by both Dialog and Drawer
-  const formContent = transaction ? (
-    <div className="space-y-4 md:space-y-5">
-      {/* Transaction info */}
-      <div className="rounded-xl bg-muted/40 border border-border p-3 md:p-4">
-        <p className="text-sm font-medium truncate text-muted-foreground">{transaction.description}</p>
-        <p className="text-xl md:text-2xl font-heading font-bold text-primary mt-1">
-          R$ {transaction.amount.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-        </p>
+  const headerSummaryAndTabs = (
+    <div className="space-y-3">
+      {/* Compact Transaction Summary */}
+      <div className="rounded-xl bg-muted/50 border border-border px-3.5 py-2.5 flex items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] uppercase tracking-wider font-medium text-muted-foreground">
+            Compra selecionada
+          </p>
+          <p className="text-sm font-semibold text-foreground truncate">
+            {transaction.description}
+          </p>
+        </div>
+        <div className="text-right shrink-0">
+          <p className="text-[11px] text-muted-foreground">Valor total</p>
+          <p className="text-lg md:text-xl font-heading font-bold text-primary whitespace-nowrap">
+            R$ {targetAmount.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+          </p>
+        </div>
       </div>
 
-      {/* Quick actions */}
-      <div className="space-y-2">
-        <Label className="text-xs md:text-sm font-medium text-muted-foreground">Comprado por uma só pessoa</Label>
-        <div className="flex flex-wrap gap-2">
-          {/* Ninguém option */}
-          <button
-            onClick={clearAll}
-            className={`
-              inline-flex items-center gap-1.5 md:gap-2 rounded-full px-2.5 md:px-3 py-1.5 md:py-1.5 text-sm border transition-all active:scale-95
-              ${selectedUsers.length === 0
-                ? "bg-zinc-500/15 border-zinc-500/25 text-zinc-600 ring-2 ring-zinc-500/20"
-                : "border-border hover:border-primary/30 hover:bg-muted/50 active:bg-muted"
-              }
-            `}
-          >
-            <span className="w-6 h-6 rounded-full bg-zinc-500/15 text-zinc-600 flex items-center justify-center">
-              <UserX className="w-3.5 h-3.5" />
+      {/* Segmented Mode Tabs */}
+      <div
+        role="tablist"
+        aria-label="Modo de atribuição da compra"
+        className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-muted border border-border/60"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "single"}
+          onClick={() => switchMode("single")}
+          className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-all touch-manipulation ${
+            mode === "single"
+              ? "bg-background text-primary shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <User className="w-4 h-4 shrink-0" />
+          <span>Uma pessoa</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "split"}
+          onClick={() => switchMode("split")}
+          className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-all touch-manipulation ${
+            mode === "split"
+              ? "bg-background text-primary shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Scissors className="w-4 h-4 shrink-0" />
+          <span>Dividir compra</span>
+          {selectedUsers.length > 1 && (
+            <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-primary/15 text-primary font-bold">
+              {selectedUsers.length}
             </span>
-            <span className="font-medium">Ninguém</span>
-            {selectedUsers.length === 0 && <Check className="w-3.5 h-3.5" />}
-          </button>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+
+  const scrollableBody =
+    mode === "single" ? (
+      <div className="space-y-2 py-1" data-vaul-no-drag>
+        <p className="text-xs text-muted-foreground px-0.5">
+          Toque em quem fez esta compra sozinho(a):
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {profiles.map((p) => {
             const colors = userColorMap[p.user_id] || USER_COLORS[0];
-            const isSelected = selectedUsers.length === 1 && selectedUsers[0] === p.user_id && isBalanced;
+            const isSelected =
+              selectedUsers.length === 1 &&
+              selectedUsers[0] === p.user_id &&
+              diffCents === 0;
+            const displayName = p.full_name || "Usuário";
+
             return (
               <button
+                type="button"
                 key={p.user_id}
                 onClick={() => assignToSingle(p.user_id)}
-                className={`
-                  inline-flex items-center gap-1.5 md:gap-2 rounded-full pl-1.5 pr-3 py-1 text-sm border transition-all active:scale-95
-                  ${isSelected
-                    ? `${colors.bg} ${colors.border} ${colors.text} ring-2 ${colors.ring}`
-                    : "border-border hover:border-primary/30 hover:bg-muted/50 active:bg-muted"
-                  }
-                `}
+                className={`w-full flex items-center gap-3 p-3 rounded-xl border text-left transition-all active:scale-[0.99] touch-manipulation ${
+                  isSelected
+                    ? `${colors.bg} ${colors.border} ring-2 ${colors.ring} shadow-sm`
+                    : "border-border bg-card hover:border-primary/30 hover:bg-muted/40"
+                }`}
               >
                 <UserAvatar
-                  name={p.full_name || p.user_id}
+                  name={displayName}
                   avatarUrl={p.avatar_url}
                   colorScheme={colors}
-                  size="sm"
+                  size="md"
                 />
-                <span className="font-medium">{(p.full_name || p.user_id).split(" ")[0]}</span>
-                {isSelected && <Check className="w-3.5 h-3.5" />}
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold truncate text-foreground">
+                    {displayName}
+                  </p>
+                  <p
+                    className={`text-xs ${
+                      isSelected
+                        ? `${colors.text} font-semibold`
+                        : "text-muted-foreground"
+                    }`}
+                  >
+                    {isSelected
+                      ? `100% · R$ ${targetAmount.toLocaleString("pt-BR", {
+                          minimumFractionDigits: 2,
+                        })}`
+                      : "Atribuir valor total"}
+                  </p>
+                </div>
+                <span
+                  className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
+                    isSelected
+                      ? "bg-primary border-primary text-primary-foreground"
+                      : "border-muted-foreground/30 bg-background"
+                  }`}
+                >
+                  {isSelected && <Check className="w-3.5 h-3.5" />}
+                </span>
               </button>
             );
           })}
+
+          {/* Clear / Ninguém option */}
+          <button
+            type="button"
+            onClick={clearAll}
+            className={`w-full flex items-center gap-3 p-3 rounded-xl border text-left transition-all active:scale-[0.99] touch-manipulation ${
+              selectedUsers.length === 0
+                ? "bg-zinc-500/10 border-zinc-400 ring-2 ring-zinc-400/30"
+                : "border-dashed border-border hover:bg-muted/40"
+            }`}
+          >
+            <span className="w-9 h-9 rounded-full bg-zinc-500/15 text-zinc-600 flex items-center justify-center shrink-0">
+              <UserX className="w-4 h-4" />
+            </span>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-foreground">
+                Deixar sem comprador
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Limpar atribuição atual
+              </p>
+            </div>
+            {selectedUsers.length === 0 && (
+              <span className="w-6 h-6 rounded-full bg-zinc-600 text-white flex items-center justify-center shrink-0">
+                <Check className="w-3.5 h-3.5" />
+              </span>
+            )}
+          </button>
         </div>
       </div>
+    ) : (
+      <div className="space-y-2.5 py-1" data-vaul-no-drag>
+        {/* Split Toolbar */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <span className="text-xs text-muted-foreground font-medium">
+            {selectedUsers.length === 0
+              ? "Toque nas pessoas que vão dividir:"
+              : `${selectedUsers.length} ${
+                  selectedUsers.length === 1
+                    ? "pessoa selecionada"
+                    : "pessoas dividindo"
+                }`}
+          </span>
 
-      {/* Divider */}
-      <div className="flex items-center gap-3">
-        <div className="flex-1 h-px bg-border" />
-        <span className="text-[10px] md:text-xs text-muted-foreground font-medium">ou divida entre mais pessoas</span>
-        <div className="flex-1 h-px bg-border" />
-      </div>
-
-      {/* User list for splitting */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <Label className="text-sm font-medium">Quem vai dividir?</Label>
-          <Button variant="outline" size="sm" onClick={splitEvenly} disabled={selectedUsers.length === 0} className="h-8 md:h-8 text-xs">
-            <Scissors className="w-3.5 h-3.5 mr-1.5" />
-            Dividir igual
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={allProfilesSelected ? clearAll : selectAllForSplit}
+              className="h-8 px-2.5 text-xs"
+            >
+              {allProfilesSelected ? "Limpar" : "Todos"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={splitEvenly}
+              disabled={selectedUsers.length < 2}
+              className="h-8 px-2.5 text-xs"
+            >
+              <Scissors className="w-3.5 h-3.5 mr-1 text-primary" />
+              Dividir igual
+            </Button>
+          </div>
         </div>
 
-        <div className="space-y-2 max-h-48 md:max-h-60 overflow-y-auto pr-1">
+        {/* People rows — entire row toggles selection */}
+        <div className="space-y-2">
           {profiles.map((p) => {
             const checked = selectedUsers.includes(p.user_id);
+            const isLocked = lockedUsers.has(p.user_id);
             const colors = userColorMap[p.user_id] || USER_COLORS[0];
+            const displayName = p.full_name || "Usuário";
+            const shareCents = checked ? parseInputToCents(amounts[p.user_id]) : 0;
+            const sharePct =
+              checked && totalCents > 0
+                ? Math.round((shareCents / totalCents) * 100)
+                : 0;
+
             return (
               <div
                 key={p.user_id}
-                className={`flex items-center gap-2.5 md:gap-3 p-2.5 md:p-3 rounded-xl border transition-all ${
-                  checked ? `${colors.bg} ${colors.border}` : "border-border"
+                onClick={() => toggleSplitUser(p.user_id)}
+                role="checkbox"
+                aria-checked={checked}
+                aria-label={`Dividir com ${displayName}`}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === " " || e.key === "Enter") {
+                    e.preventDefault();
+                    toggleSplitUser(p.user_id);
+                  }
+                }}
+                className={`flex items-center gap-2.5 p-2.5 sm:p-3 rounded-xl border cursor-pointer select-none transition-all touch-manipulation ${
+                  checked
+                    ? `${colors.bg} ${colors.border} shadow-sm`
+                    : "border-border bg-card hover:border-primary/30 hover:bg-muted/30"
                 }`}
               >
-                <button
-                  onClick={() => toggleUser(p.user_id)}
-                  className="relative shrink-0 rounded-full transition-all active:scale-90"
+                {/* Explicit Checkbox indicator */}
+                <span
+                  className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 border transition-colors ${
+                    checked
+                      ? "bg-primary border-primary text-primary-foreground"
+                      : "border-muted-foreground/40 bg-background"
+                  }`}
                 >
-                  <UserAvatar
-                    name={p.full_name || p.user_id}
-                    avatarUrl={p.avatar_url}
-                    colorScheme={colors}
-                    size="md"
-                    className={checked ? `ring-2 ${colors.ring}` : ""}
-                  />
-                  {checked && (
-                    <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-sm">
-                      <Check className="w-2.5 h-2.5" />
-                    </span>
-                  )}
-                </button>
-                <span className="text-sm flex-1 font-medium truncate">{p.full_name || p.user_id}</span>
+                  {checked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                </span>
+
+                <UserAvatar
+                  name={displayName}
+                  avatarUrl={p.avatar_url}
+                  colorScheme={colors}
+                  size="md"
+                  className={checked ? `ring-2 ${colors.ring}` : ""}
+                />
+
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold truncate text-foreground">
+                    {displayName}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground truncate">
+                    {checked
+                      ? `${sharePct}% da compra${isLocked ? " · valor fixado" : ""}`
+                      : "Toque para incluir"}
+                  </p>
+                </div>
+
                 {checked && (
-                  <div className="flex items-center gap-1">
-                    <span className="text-xs text-muted-foreground">R$</span>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      inputMode="decimal"
-                      className="w-24 md:w-28 text-right font-heading font-semibold h-9"
-                      placeholder="0,00"
-                      value={amounts[p.user_id] || ""}
-                      onChange={(e) =>
-                        setAmounts((prev) => ({ ...prev, [p.user_id]: e.target.value }))
-                      }
-                    />
+                  <div
+                    className="flex items-center gap-1 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  >
+                    {selectedUsers.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleUserLock(p.user_id)}
+                        title={
+                          isLocked
+                            ? "Valor fixado manualmente (toque para liberar ajuste automático)"
+                            : "Ajuste automático ativo"
+                        }
+                        aria-label={
+                          isLocked
+                            ? `Liberar valor de ${displayName}`
+                            : `Fixar valor de ${displayName}`
+                        }
+                        className={`p-1.5 rounded-lg transition-colors ${
+                          isLocked
+                            ? "text-primary bg-background/80 shadow-sm"
+                            : "text-muted-foreground/50 hover:text-muted-foreground"
+                        }`}
+                      >
+                        {isLocked ? (
+                          <Lock className="w-3.5 h-3.5" />
+                        ) : (
+                          <Unlock className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+
+                    <div className="relative flex items-center">
+                      <span className="absolute left-2.5 text-xs font-medium text-muted-foreground pointer-events-none">
+                        R$
+                      </span>
+                      <Input
+                        type="text"
+                        inputMode="decimal"
+                        aria-label={`Valor de ${displayName}`}
+                        placeholder="0,00"
+                        value={amounts[p.user_id] ?? ""}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) =>
+                          handleAmountChange(p.user_id, e.target.value)
+                        }
+                        onBlur={() => handleAmountBlur(p.user_id)}
+                        className="w-28 pl-8 pr-2.5 h-10 text-right font-heading font-bold text-base md:text-sm bg-background border-border shadow-sm"
+                      />
+                    </div>
                   </div>
                 )}
               </div>
@@ -286,89 +653,172 @@ export default function AssignTransactionDialog({ open, onOpenChange, transactio
           })}
         </div>
       </div>
+    );
 
-      {/* Running total bar */}
-      {selectedUsers.length > 0 && (
-        <div className="space-y-2">
-          <div className="h-2 rounded-full bg-muted overflow-hidden">
+  const stickyFooter = (
+    <div className="space-y-3 pt-3 border-t border-border bg-background">
+      {/* Live balance feedback in split mode (or whenever amounts don't match) */}
+      {(mode === "split" || !isBalanced) && selectedUsers.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="h-1.5 rounded-full bg-muted overflow-hidden">
             <div
               className={`h-full rounded-full transition-all duration-300 ${
                 isBalanced
-                  ? "bg-green-500"
-                  : totalAssigned > (transaction?.amount || 0)
+                  ? "bg-emerald-500"
+                  : assignedCents > totalCents
                   ? "bg-destructive"
-                  : "bg-warning"
+                  : "bg-amber-500"
               }`}
-              style={{ width: `${Math.min(percentAssigned, 100)}%` }}
+              style={{ width: `${percentAssigned}%` }}
             />
           </div>
-          <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5 md:p-3 rounded-xl text-sm ${
-            isBalanced
-              ? "bg-green-500/10 border border-green-500/20"
-              : "bg-warning/10 border border-warning/20"
-          }`}>
-            <div className="flex items-center gap-2">
+
+          <div
+            className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs sm:text-sm border ${
+              isBalanced
+                ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-800 dark:text-emerald-300"
+                : assignedCents > totalCents
+                ? "bg-destructive/10 border-destructive/25 text-destructive"
+                : "bg-amber-500/10 border-amber-500/30 text-amber-900 dark:text-amber-300"
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
               {isBalanced ? (
-                <Check className="w-4 h-4 text-green-600 shrink-0" />
+                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
               ) : (
-                <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
+                <AlertTriangle className="w-4 h-4 shrink-0" />
               )}
-              <span className="font-medium text-xs md:text-sm">
-                R$ {totalAssigned.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                <span className="text-muted-foreground"> / R$ {transaction.amount.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
+              <span className="font-semibold truncate">
+                R${" "}
+                {fromCents(assignedCents).toLocaleString("pt-BR", {
+                  minimumFractionDigits: 2,
+                })}
+                <span className="opacity-75 font-normal">
+                  {" "}
+                  de R${" "}
+                  {targetAmount.toLocaleString("pt-BR", {
+                    minimumFractionDigits: 2,
+                  })}
+                </span>
               </span>
             </div>
-            {!isBalanced && (
-              <span className="font-heading font-bold text-warning text-xs md:text-sm">
-                {diff > 0 ? "Faltam" : "Excede"}: R$ {Math.abs(diff).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+
+            {isBalanced ? (
+              <span className="font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+                100% dividido
               </span>
+            ) : (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="font-heading font-bold">
+                  {diffCents > 0 ? "Faltam" : "Passou"} R${" "}
+                  {fromCents(Math.abs(diffCents)).toLocaleString("pt-BR", {
+                    minimumFractionDigits: 2,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={autoFixDifference}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-background border border-border text-foreground font-semibold text-xs shadow-sm hover:bg-muted active:scale-95 transition-all"
+                >
+                  <Wand2 className="w-3 h-3 text-primary" />
+                  Ajustar
+                </button>
+              </div>
             )}
           </div>
         </div>
       )}
 
-      {/* Actions */}
-      <div className="flex gap-2 pt-1">
-        <Button variant="outline" onClick={() => onOpenChange(false)} className="flex-1 md:flex-none h-11 md:h-9">
+      {/* Primary Footer Buttons */}
+      <div className="flex items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => onOpenChange(false)}
+          className="flex-1 h-11 md:h-10 font-medium"
+        >
           Cancelar
         </Button>
-        <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending} className="flex-1 md:flex-none h-11 md:h-9">
-          Salvar
+        <Button
+          type="button"
+          onClick={() => saveMutation.mutate()}
+          disabled={!canSave || saveMutation.isPending}
+          className="flex-[1.4] h-11 md:h-10 font-semibold"
+        >
+          {saveMutation.isPending ? (
+            <>
+              <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+              Salvando...
+            </>
+          ) : !isBalanced ? (
+            "Ajuste o valor para salvar"
+          ) : selectedUsers.length > 1 ? (
+            `Salvar divisão (${selectedUsers.length})`
+          ) : selectedUsers.length === 1 ? (
+            "Salvar comprador"
+          ) : (
+            "Salvar sem comprador"
+          )}
         </Button>
       </div>
     </div>
-  ) : null;
+  );
 
-  // Mobile: Bottom Sheet (Drawer)
+  // Mobile: Bottom Sheet (Drawer) with safe-area & non-conflicting scroll
   if (isMobile) {
     return (
-      <Drawer open={open} onOpenChange={onOpenChange}>
-        <DrawerContent className="max-h-[92vh]">
-          <DrawerHeader className="text-left pb-2">
+      <Drawer open={open} onOpenChange={onOpenChange} repositionInputs={false}>
+        <DrawerContent className="max-h-[90dvh] flex flex-col">
+          <DrawerHeader className="text-left pb-2 pt-3 px-4 shrink-0">
             <DrawerTitle className="font-heading flex items-center gap-2 text-base">
-              <Users className="w-5 h-5 text-primary" />
-              Quem comprou / Dividir despesa
+              {mode === "split" ? (
+                <Scissors className="w-5 h-5 text-primary" />
+              ) : (
+                <Users className="w-5 h-5 text-primary" />
+              )}
+              {mode === "split" ? "Dividir compra" : "Quem fez esta compra?"}
             </DrawerTitle>
           </DrawerHeader>
-          <div className="px-4 pb-6 overflow-y-auto">
-            {formContent}
+
+          <div className="px-4 pb-2 shrink-0">{headerSummaryAndTabs}</div>
+
+          <div
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-1"
+            data-vaul-no-drag
+          >
+            {scrollableBody}
+          </div>
+
+          <div className="px-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] shrink-0">
+            {stickyFooter}
           </div>
         </DrawerContent>
       </Drawer>
     );
   }
 
-  // Desktop: Dialog
+  // Desktop: Dialog with sticky header & footer
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+      <DialogContent className="sm:max-w-lg max-h-[88vh] flex flex-col p-0 gap-0 overflow-hidden">
+        <DialogHeader className="px-6 pt-6 pb-3 shrink-0">
           <DialogTitle className="font-heading flex items-center gap-2">
-            <Users className="w-5 h-5 text-primary" />
-            Quem comprou / Dividir despesa
+            {mode === "split" ? (
+              <Scissors className="w-5 h-5 text-primary" />
+            ) : (
+              <Users className="w-5 h-5 text-primary" />
+            )}
+            {mode === "split" ? "Dividir compra" : "Quem fez esta compra?"}
           </DialogTitle>
         </DialogHeader>
-        {formContent}
+
+        <div className="px-6 pb-3 shrink-0">{headerSummaryAndTabs}</div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-1">
+          {scrollableBody}
+        </div>
+
+        <div className="px-6 pb-6 pt-1 shrink-0">{stickyFooter}</div>
       </DialogContent>
     </Dialog>
   );
