@@ -4,7 +4,7 @@
   "short_name": "Desenrola AI",
   "description": "Gestão Inteligente de Faturas de Cartão de Crédito",
   "lang": "pt-BR",
-  "start_url": "./",
+  "start_url": "./#/transacoes",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",

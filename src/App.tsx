@@ -1,3 +1,4 @@
+import { type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HashRouter, Route, Routes, Navigate } from "react-router-dom";
 import { Toaster as Sonner } from "@/components/ui/sonner";
@@ -36,12 +37,12 @@ function ProtectedRoute({ children, adminOnly }: { children: React.ReactNode; ad
   }
 
   if (!session) return <Navigate to="/login" replace />;
-  if (adminOnly && role !== "admin") return <Navigate to="/" replace />;
+  if (adminOnly && role !== "admin") return <Navigate to="/transacoes" replace />;
 
   return <AppLayout>{children}</AppLayout>;
 }
 
-function PublicRoute({ children }: { children: React.ReactNode }) {
+function PublicRoute({ children }: { children: ReactNode }) {
   const { session, loading } = useAuth();
 
   if (loading) {
@@ -52,7 +53,7 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (session) return <Navigate to="/" replace />;
+  if (session) return <Navigate to="/transacoes" replace />;
   return <>{children}</>;
 }
 
@@ -67,7 +68,8 @@ const App = () => (
           <Routes>
             <Route path="/login" element={<PublicRoute><LoginPage /></PublicRoute>} />
             <Route path="/registro" element={<PublicRoute><RegisterPage /></PublicRoute>} />
-            <Route path="/" element={<ProtectedRoute><Index /></ProtectedRoute>} />
+            <Route path="/" element={<Navigate to="/transacoes" replace />} />
+            <Route path="/painel" element={<ProtectedRoute><Index /></ProtectedRoute>} />
             <Route path="/cartoes" element={<ProtectedRoute adminOnly><CardsPage /></ProtectedRoute>} />
             <Route path="/importar" element={<ProtectedRoute adminOnly><StatementUploadPage /></ProtectedRoute>} />
             <Route path="/transacoes" element={<ProtectedRoute><TransactionsPage /></ProtectedRoute>} />

@@ -68,7 +68,7 @@ export default function PwaInstallPrompt() {
       <div
         role="dialog"
         aria-label="Instalar aplicativo Desenrola AI"
-        className="fixed bottom-3 left-3 right-3 sm:left-auto sm:right-5 sm:bottom-5 sm:w-[400px] z-[70] rounded-2xl bg-sidebar text-sidebar-foreground border border-sidebar-border shadow-2xl p-4 animate-in slide-in-from-bottom-4 fade-in duration-300"
+        className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] left-3 right-3 sm:left-auto sm:right-5 sm:bottom-5 sm:w-[400px] z-[70] rounded-2xl bg-sidebar text-sidebar-foreground border border-sidebar-border shadow-2xl p-4 animate-in slide-in-from-bottom-4 fade-in duration-300"
       >
         <button
           type="button"

@@ -1,4 +1,4 @@
-import { ReactNode } from "react";
+import { ReactNode, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
@@ -7,7 +7,6 @@ import {
   Receipt, Tag, LogOut, Menu, X, ChevronRight, Wallet, BarChart3, Target, Camera, Download
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useState } from "react";
 import logoImg from "@/img/logo desenrola AI.png";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import UserPhotosDialog from "@/components/UserPhotosDialog";
@@ -21,11 +20,11 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
-  { label: "Painel", href: "/", icon: <LayoutDashboard className="w-5 h-5" />, roles: ["admin", "user"] },
+  { label: "Transações", href: "/transacoes", icon: <FileText className="w-5 h-5" />, roles: ["admin", "user"] },
+  { label: "Painel", href: "/painel", icon: <LayoutDashboard className="w-5 h-5" />, roles: ["admin", "user"] },
   { label: "Cockpit", href: "/cockpit", icon: <BarChart3 className="w-5 h-5" />, roles: ["admin"] },
   { label: "Cartões", href: "/cartoes", icon: <CreditCard className="w-5 h-5" />, roles: ["admin"] },
   { label: "Importar Fatura", href: "/importar", icon: <Upload className="w-5 h-5" />, roles: ["admin"] },
-  { label: "Transações", href: "/transacoes", icon: <FileText className="w-5 h-5" />, roles: ["admin", "user"] },
   { label: "Despesas Mensais", href: "/despesas", icon: <Receipt className="w-5 h-5" />, roles: ["user"] },
   { label: "Divisão de Despesas", href: "/divisao", icon: <Users className="w-5 h-5" />, roles: ["admin", "user"] },
   { label: "Pagamentos", href: "/pagamentos", icon: <Wallet className="w-5 h-5" />, roles: ["admin", "user"] },
@@ -39,7 +38,16 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [photoDialogOpen, setPhotoDialogOpen] = useState(false);
-  const { canShowInstallAction, canNativePrompt, triggerInstall, openInstallPrompt } = usePwaInstall();
+  const {
+    isIos,
+    isInstalled,
+    canShowInstallAction,
+    canNativePrompt,
+    triggerInstall,
+    openInstallPrompt,
+  } = usePwaInstall();
+
+  const isIosStandalone = isIos && isInstalled;
 
   const handleManualInstall = () => {
     setSidebarOpen(false);
@@ -54,13 +62,30 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     (item) => !item.roles || (role && item.roles.includes(role))
   );
 
-  const SidebarContent = () => (
+  const SidebarContent = ({ isMobileDrawer = false }: { isMobileDrawer?: boolean }) => (
     <div className="flex flex-col h-full">
-      <div className="h-[120px] flex items-center justify-center">
-        <img src={logoImg} alt="Desenrola AI" className="w-[300px] h-auto max-w-none object-contain" />
+      <div className="relative h-[96px] lg:h-[120px] flex items-center justify-center shrink-0 px-4">
+        <img
+          src={logoImg}
+          alt="Desenrola AI"
+          className={cn(
+            "h-auto object-contain",
+            isMobileDrawer ? "w-[210px] mr-8" : "w-[300px] max-w-none"
+          )}
+        />
+        {isMobileDrawer && (
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Fechar menu"
+            className="absolute right-3 top-1/2 -translate-y-1/2 w-11 h-11 rounded-xl flex items-center justify-center text-sidebar-foreground hover:bg-sidebar-accent active:scale-95 transition-all touch-manipulation"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        )}
       </div>
 
-      <nav className="flex-1 px-3 py-1 space-y-1">
+      <nav className="flex-1 overflow-y-auto px-3 py-1 space-y-1">
         {filteredItems.map((item) => {
           const active = location.pathname === item.href;
           return (
@@ -83,7 +108,12 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         })}
       </nav>
 
-      <div className="p-4 border-t border-sidebar-border">
+      <div
+        className={cn(
+          "p-4 border-t border-sidebar-border shrink-0",
+          isMobileDrawer && "mobile-drawer-safe-bottom"
+        )}
+      >
         <button
           type="button"
           onClick={() => {
@@ -141,7 +171,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex bg-background">
+    <div className="min-h-[100dvh] flex bg-background">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex w-64 flex-col bg-sidebar border-r border-sidebar-border fixed inset-y-0 left-0 z-30">
         <SidebarContent />
@@ -149,40 +179,58 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
       {/* Mobile Sidebar Overlay */}
       {sidebarOpen && (
-        <div className="lg:hidden fixed inset-0 z-40">
-          <div className="absolute inset-0 bg-foreground/40" onClick={() => setSidebarOpen(false)} />
-          <aside className="absolute left-0 top-0 bottom-0 w-64 bg-sidebar shadow-elevated">
-            <div className="absolute top-4 right-4">
-              <button onClick={() => setSidebarOpen(false)} className="text-sidebar-foreground">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <SidebarContent />
+        <div className="lg:hidden fixed inset-0 z-50">
+          <div
+            className="absolute inset-0 bg-foreground/50 backdrop-blur-[1px]"
+            onClick={() => setSidebarOpen(false)}
+          />
+          <aside
+            className={cn(
+              "absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] bg-sidebar shadow-elevated mobile-drawer-safe-top",
+              isIosStandalone && "ios-standalone"
+            )}
+          >
+            <SidebarContent isMobileDrawer />
           </aside>
         </div>
       )}
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0 lg:ml-64 h-screen overflow-y-auto">
-        {/* Mobile Header */}
-        <header className="lg:hidden flex-none flex items-center justify-between p-4 border-b border-border bg-card">
-          <button onClick={() => setSidebarOpen(true)} aria-label="Abrir menu">
-            <Menu className="w-6 h-6 text-foreground" />
+      <div className="flex-1 flex flex-col min-w-0 lg:ml-64 min-h-[100dvh]">
+        {/* Mobile Header (Safe-area aware for iOS Dynamic Island / Notch / Status Bar) */}
+        <header
+          className={cn(
+            "lg:hidden sticky top-0 z-30 flex-none flex items-center justify-between border-b border-sidebar-border bg-sidebar text-sidebar-foreground shadow-sm mobile-header-safe",
+            isIos && "ios-device",
+            isIosStandalone && "ios-standalone"
+          )}
+        >
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            aria-label="Abrir menu"
+            className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-sidebar-accent text-white border border-sidebar-border active:scale-95 transition-transform touch-manipulation"
+          >
+            <Menu className="w-6 h-6" />
           </button>
-          <span className="font-heading font-bold text-foreground">Desenrola AI</span>
+
+          <span className="font-heading font-bold text-base text-white tracking-tight">
+            Desenrola AI
+          </span>
+
           {canShowInstallAction ? (
             <button
               type="button"
               onClick={handleManualInstall}
               title="Instalar aplicativo no celular"
               aria-label="Instalar aplicativo no celular"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
+              className="inline-flex items-center gap-1 h-10 px-3 rounded-xl text-xs font-semibold bg-sidebar-primary/20 text-sidebar-primary border border-sidebar-primary/30 active:scale-95 transition-all touch-manipulation"
             >
               <Download className="w-3.5 h-3.5" />
               Instalar
             </button>
           ) : (
-            <div className="w-6" />
+            <div className="w-11" />
           )}
         </header>
 

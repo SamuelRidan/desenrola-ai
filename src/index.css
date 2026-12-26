@@ -127,3 +127,42 @@
     display: none;
   }
 }
+
+/* Safe-area rules for iOS notch / Dynamic Island / status bar (kept outside @layer so Tailwind never purges compound selectors) */
+.mobile-header-safe {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+  padding-bottom: 0.75rem;
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
+
+.mobile-header-safe.ios-device {
+  padding-top: max(calc(env(safe-area-inset-top, 0px) + 0.75rem), 1rem);
+}
+
+.mobile-header-safe.ios-standalone {
+  padding-top: max(calc(env(safe-area-inset-top, 0px) + 0.875rem), 3.75rem);
+}
+
+.mobile-drawer-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.mobile-drawer-safe-top.ios-standalone {
+  padding-top: max(env(safe-area-inset-top, 0px), 3rem);
+}
+
+.mobile-drawer-safe-bottom {
+  padding-bottom: max(1rem, calc(env(safe-area-inset-bottom, 0px) + 0.5rem));
+}
+
+@supports (-webkit-touch-callout: none) {
+  @media (display-mode: standalone), (display-mode: fullscreen) {
+    .mobile-header-safe {
+      padding-top: max(calc(env(safe-area-inset-top, 0px) + 0.875rem), 3.75rem);
+    }
+    .mobile-drawer-safe-top {
+      padding-top: max(env(safe-area-inset-top, 0px), 3rem);
+    }
+  }
+}

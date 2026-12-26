@@ -29,12 +29,12 @@ export default function LoginPage() {
       toast.error("Erro ao fazer login: " + error.message);
     } else {
       toast.success("Login realizado com sucesso!");
-      navigate("/");
+      navigate("/transacoes");
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center gradient-hero p-4">
+    <div className="min-h-[100dvh] flex items-center justify-center gradient-hero px-4 pt-[max(1.5rem,calc(env(safe-area-inset-top,0px)+1rem))] pb-[max(1.5rem,env(safe-area-inset-bottom,0px))]">
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
