@@ -4,12 +4,13 @@ import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
 import {
   CreditCard, LayoutDashboard, Upload, FileText, Users,
-  Receipt, Tag, LogOut, Menu, X, ChevronRight, Wallet, BarChart3, Target, Camera, Download
+  Receipt, Tag, LogOut, Menu, X, ChevronRight, Wallet, BarChart3, Target, Camera, Download, BellRing
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import logoImg from "@/img/logo desenrola AI.png";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import UserPhotosDialog from "@/components/UserPhotosDialog";
+import NotificationBell from "@/components/NotificationBell";
 import { usePwaInstall } from "@/hooks/usePwaInstall";
 
 interface NavItem {
@@ -30,6 +31,7 @@ const navItems: NavItem[] = [
   { label: "Pagamentos", href: "/pagamentos", icon: <Wallet className="w-5 h-5" />, roles: ["admin", "user"] },
   { label: "Plano de Quitação", href: "/quitacao", icon: <Target className="w-5 h-5" />, roles: ["admin", "user"] },
   { label: "Apelidos", href: "/apelidos", icon: <Tag className="w-5 h-5" />, roles: ["admin", "user"] },
+  { label: "Notificações Push", href: "/notificacoes", icon: <BellRing className="w-5 h-5" />, roles: ["admin"] },
   { label: "Usuários", href: "/usuarios", icon: <Users className="w-5 h-5" />, roles: ["admin"] },
 ];
 
@@ -147,6 +149,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             </p>
           </div>
         </button>
+        <NotificationBell variant="sidebar" />
         {canShowInstallAction && (
           <Button
             type="button"
@@ -218,20 +221,21 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             Desenrola AI
           </span>
 
-          {canShowInstallAction ? (
-            <button
-              type="button"
-              onClick={handleManualInstall}
-              title="Instalar aplicativo no celular"
-              aria-label="Instalar aplicativo no celular"
-              className="inline-flex items-center gap-1 h-10 px-3 rounded-xl text-xs font-semibold bg-sidebar-primary/20 text-sidebar-primary border border-sidebar-primary/30 active:scale-95 transition-all touch-manipulation"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Instalar
-            </button>
-          ) : (
-            <div className="w-11" />
-          )}
+          <div className="flex items-center gap-1.5">
+            {canShowInstallAction && (
+              <button
+                type="button"
+                onClick={handleManualInstall}
+                title="Instalar aplicativo no celular"
+                aria-label="Instalar aplicativo no celular"
+                className="inline-flex items-center gap-1 h-10 px-2.5 rounded-xl text-xs font-semibold bg-sidebar-primary/20 text-sidebar-primary border border-sidebar-primary/30 active:scale-95 transition-all touch-manipulation"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden xs:inline">Instalar</span>
+              </button>
+            )}
+            <NotificationBell variant="header" />
+          </div>
         </header>
 
         <main className="flex-1 p-4 md:p-6 lg:p-8 animate-fade-in w-full max-w-[100vw] overflow-x-hidden">

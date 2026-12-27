@@ -8,6 +8,7 @@ vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({
     profile: { full_name: "Samuel Ridan", avatar_url: null },
     role: "admin",
+    user: { id: "user-1" },
     session: { user: { id: "user-1" } },
     loading: false,
     signOut: vi.fn(),

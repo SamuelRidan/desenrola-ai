@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
+import { Link } from "react-router-dom";
 import * as XLSX from "xlsx";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -9,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { Search, CheckCircle, Users, User, Plus, CreditCard, AlertTriangle, Scissors, Receipt, X, UserPlus, Calendar, Layers, Trash2, CalendarClock, History, ClipboardList, Download, Pencil, Camera, ChevronLeft, ChevronRight, ShoppingBag, RotateCcw, Info } from "lucide-react";
+import { Search, CheckCircle, Users, User, Plus, CreditCard, AlertTriangle, Scissors, Receipt, X, UserPlus, Calendar, Layers, Trash2, CalendarClock, History, ClipboardList, Download, Pencil, Camera, ChevronLeft, ChevronRight, ShoppingBag, RotateCcw, Info, BellRing } from "lucide-react";
 
 const MONTH_NAMES_FULL = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 import { motion, AnimatePresence } from "framer-motion";
@@ -915,6 +916,24 @@ export default function TransactionsPage() {
               <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] rounded-full bg-primary text-primary-foreground text-[10px] font-bold flex items-center justify-center px-1">
                 {installmentCount}
               </span>
+            </Button>
+          )}
+          {role === "admin" && (
+            <Button
+              asChild
+              size="sm"
+              variant="outline"
+              title="Disparar push lembrando os usuários de preencherem a fatura"
+            >
+              <Link
+                to={`/notificacoes?tipo=fill_reminder${
+                  selectedStatement && selectedStatement !== "all" ? `&fatura=${selectedStatement}` : ""
+                }`}
+              >
+                <BellRing className="w-4 h-4 mr-1 text-primary" />
+                <span className="hidden sm:inline">Lembrar Preenchimento</span>
+                <span className="sm:hidden">Push</span>
+              </Link>
             </Button>
           )}
           {selectedStatement && selectedStatement !== "all" && role === "admin" && (

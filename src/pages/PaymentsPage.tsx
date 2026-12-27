@@ -1,4 +1,5 @@
 import { useState, useMemo, useCallback, useEffect } from "react";
+import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -16,7 +17,7 @@ import { toast } from "sonner";
 import {
   Wallet, CreditCard, Plus, Pencil, Trash2, CheckCircle, TrendingUp,
   Calendar, FileText, AlertTriangle, Calculator, ChevronRight, X, StickyNote,
-  CircleDollarSign, Percent, Users, User, ChevronLeft, Receipt, Layers
+  CircleDollarSign, Percent, Users, User, ChevronLeft, Receipt, Layers, BellRing
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useProfiles, USER_COLORS } from "@/hooks/useProfiles";
@@ -57,7 +58,7 @@ type StatementWithCard = {
 };
 
 export default function PaymentsPage() {
-  const { user } = useAuth();
+  const { user, role } = useAuth();
   const queryClient = useQueryClient();
 
   // "all" or specific card_id
@@ -531,11 +532,25 @@ export default function PaymentsPage() {
   return (
     <div className="space-y-5 md:space-y-6">
       {/* Header */}
-      <div>
-        <h1 className="text-xl md:text-2xl font-heading font-bold">Pagamentos de Faturas</h1>
-        <p className="text-muted-foreground text-sm mt-0.5">
-          Acompanhe pagamentos, consulte o saldo em aberto e veja a divisão exata por pessoa
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-xl md:text-2xl font-heading font-bold">Pagamentos de Faturas</h1>
+          <p className="text-muted-foreground text-sm mt-0.5">
+            Acompanhe pagamentos, consulte o saldo em aberto e veja a divisão exata por pessoa
+          </p>
+        </div>
+        {role === "admin" && (
+          <Button asChild size="sm" variant="outline" className="self-start sm:self-auto">
+            <Link
+              to={`/notificacoes?tipo=due_date${
+                summary?.statements?.[0]?.id ? `&fatura=${summary.statements[0].id}` : ""
+              }`}
+            >
+              <BellRing className="w-4 h-4 mr-1.5 text-amber-600" />
+              Avisar Vencimento (Push)
+            </Link>
+          </Button>
+        )}
       </div>
 
       {/* ── 1. Card Selector (includes "Todos os Cartões") ── */}
@@ -557,16 +572,14 @@ export default function PaymentsPage() {
           {/* Option: Consolidado (Todos os Cartões) */}
           <button
             onClick={() => setSelectedCardId("all")}
-            className={`snap-center shrink-0 flex items-center gap-3 px-4 py-3 rounded-xl border text-left transition-all w-[220px] sm:w-[240px] ${
-              selectedCardId === "all"
-                ? "bg-primary/5 border-primary ring-1 ring-primary/20 shadow-sm"
-                : "bg-card border-border hover:border-primary/30 hover:bg-muted/50"
-            }`}
+            className={`snap-center shrink-0 flex items-center gap-3 px-4 py-3 rounded-xl border text-left transition-all w-[220px] sm:w-[240px] ${selectedCardId === "all"
+              ? "bg-primary/5 border-primary ring-1 ring-primary/20 shadow-sm"
+              : "bg-card border-border hover:border-primary/30 hover:bg-muted/50"
+              }`}
           >
             <div
-              className={`p-2 rounded-full flex-shrink-0 ${
-                selectedCardId === "all" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
-              }`}
+              className={`p-2 rounded-full flex-shrink-0 ${selectedCardId === "all" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                }`}
             >
               <Layers className="w-5 h-5" />
             </div>
@@ -587,16 +600,14 @@ export default function PaymentsPage() {
               <button
                 key={c.id}
                 onClick={() => setSelectedCardId(c.id)}
-                className={`snap-center shrink-0 flex items-center gap-3 px-4 py-3 rounded-xl border text-left transition-all w-[220px] sm:w-[240px] ${
-                  isSelected
-                    ? "bg-primary/5 border-primary ring-1 ring-primary/20 shadow-sm"
-                    : "bg-card border-border hover:border-primary/30 hover:bg-muted/50"
-                }`}
+                className={`snap-center shrink-0 flex items-center gap-3 px-4 py-3 rounded-xl border text-left transition-all w-[220px] sm:w-[240px] ${isSelected
+                  ? "bg-primary/5 border-primary ring-1 ring-primary/20 shadow-sm"
+                  : "bg-card border-border hover:border-primary/30 hover:bg-muted/50"
+                  }`}
               >
                 <div
-                  className={`p-2 rounded-full flex-shrink-0 ${
-                    isSelected ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
-                  }`}
+                  className={`p-2 rounded-full flex-shrink-0 ${isSelected ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                    }`}
                 >
                   <CreditCard className="w-5 h-5" />
                 </div>
@@ -686,13 +697,12 @@ export default function PaymentsPage() {
                 <button
                   key={g.key}
                   onClick={() => setSelectedMonthKey(g.key)}
-                  className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium border transition-all ${
-                    isSelected
-                      ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
-                      : isPaid
-                        ? "border-emerald-300/50 bg-emerald-500/5 text-emerald-600 hover:bg-emerald-500/10"
-                        : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
-                  }`}
+                  className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium border transition-all ${isSelected
+                    ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
+                    : isPaid
+                      ? "border-emerald-300/50 bg-emerald-500/5 text-emerald-600 hover:bg-emerald-500/10"
+                      : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
+                    }`}
                 >
                   <span>{MONTHS_SHORT[g.month - 1]}/{g.year}</span>
                   {idx === 0 && (

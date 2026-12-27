@@ -474,11 +474,96 @@ export type Database = {
         }
         Relationships: []
       }
+      push_subscriptions: {
+        Row: {
+          id: string
+          user_id: string
+          endpoint: string
+          p256dh: string
+          auth: string
+          device_label: string | null
+          user_agent: string | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          endpoint: string
+          p256dh: string
+          auth: string
+          device_label?: string | null
+          user_agent?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string
+          endpoint?: string
+          p256dh?: string
+          auth?: string
+          device_label?: string | null
+          user_agent?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      app_notifications: {
+        Row: {
+          id: string
+          type: string
+          title: string
+          body: string
+          target_url: string
+          due_date: string | null
+          statement_id: string | null
+          target_user_ids: string[] | null
+          sent_by: string | null
+          push_sent_count: number
+          push_failed_count: number
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          type: string
+          title: string
+          body: string
+          target_url?: string
+          due_date?: string | null
+          statement_id?: string | null
+          target_user_ids?: string[] | null
+          sent_by?: string | null
+          push_sent_count?: number
+          push_failed_count?: number
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          type?: string
+          title?: string
+          body?: string
+          target_url?: string
+          due_date?: string | null
+          statement_id?: string | null
+          target_user_ids?: string[] | null
+          sent_by?: string | null
+          push_sent_count?: number
+          push_failed_count?: number
+          created_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
+      get_vapid_public_key: {
+        Args: Record<PropertyKey, never>
+        Returns: string | null
+      }
       has_role: {
         Args: {
           _role: Database["public"]["Enums"]["app_role"]
