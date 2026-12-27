@@ -26,6 +26,11 @@ import InstallmentModal, { parseInstallment } from "@/components/InstallmentModa
 import RecoverAliasModal, { canRecoverHistory } from "@/components/RecoverAliasModal";
 import BatchRecoverModal from "@/components/BatchRecoverModal";
 import { fetchValidationsForTransactions, type TransactionValidation } from "@/lib/transaction-validations";
+import {
+  filterTransactionsList,
+  isTransactionAssignedToUser,
+  isTransactionMissingBuyer,
+} from "@/lib/transaction-filters";
 
 function formatShortName(name: string): string {
   return (name || "")
@@ -63,7 +68,6 @@ export default function TransactionsPage() {
   const [deletingTxId, setDeletingTxId] = useState<string | null>(null);
   const [showInstallments, setShowInstallments] = useState(false);
   const [recoverAliasTx, setRecoverAliasTx] = useState<{ id: string; description: string; statement_id: string; amount: number } | null>(null);
-  const [selectedFillFilter, setSelectedFillFilter] = useState<"all" | "no-alias" | "no-assignment">("all");
   const [editingAmountId, setEditingAmountId] = useState<string | null>(null);
   const [amountValue, setAmountValue] = useState("");
   const [showBatchRecover, setShowBatchRecover] = useState(false);
@@ -160,6 +164,7 @@ export default function TransactionsPage() {
   useEffect(() => {
     setSelectedCardHolder("all");
     setSelectedAssignedUser("all");
+    setSearch("");
   }, [selectedStatement]);
 
   const { profileMap, avatarMap, userColorMap } = useProfiles();
@@ -250,29 +255,37 @@ export default function TransactionsPage() {
     updateAmount.mutate({ id, amount: parsed });
   }, [amountValue, updateAmount]);
 
-  // Extract unique assigned users from raw transactions
+  // Extract unique assigned users from raw transactions (preserving active selected user if count just reached 0)
   const assignedUsers = useMemo(() => {
     if (!rawTransactions || !profileMap) return [];
     const users = new Set<string>();
     for (const t of rawTransactions) {
       if (t.transaction_assignments && t.transaction_assignments.length > 0) {
         for (const a of t.transaction_assignments) {
-          users.add(a.user_id);
+          if ((Number(a.share_amount) || 0) > 0) {
+            users.add(a.user_id);
+          }
         }
       }
     }
-    return Array.from(users).map(uid => ({
-      id: uid,
-      name: profileMap[uid] || "Desconhecido",
-    })).sort((a, b) => a.name.localeCompare(b.name));
-  }, [rawTransactions, profileMap]);
+    if (
+      selectedAssignedUser !== "all" &&
+      selectedAssignedUser !== "unassigned" &&
+      profileMap[selectedAssignedUser]
+    ) {
+      users.add(selectedAssignedUser);
+    }
+    return Array.from(users)
+      .map((uid) => ({
+        id: uid,
+        name: profileMap[uid] || "Desconhecido",
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [rawTransactions, profileMap, selectedAssignedUser]);
 
   const unassignedActionableCount = useMemo(() => {
     if (!rawTransactions) return 0;
-    return rawTransactions.filter((t: any) => {
-      const type = t.type || "purchase";
-      return type !== "payment" && Number(t.amount) > 0 && (!t.transaction_assignments || t.transaction_assignments.length === 0);
-    }).length;
+    return rawTransactions.filter((t: any) => isTransactionMissingBuyer(t)).length;
   }, [rawTransactions]);
 
   const currentMonthGroupIdx = useMemo(
@@ -282,64 +295,28 @@ export default function TransactionsPage() {
   const canGoOlderMonth = currentMonthGroupIdx >= 0 && currentMonthGroupIdx < monthGroups.length - 1;
   const canGoNewerMonth = currentMonthGroupIdx > 0;
 
-  const hasActiveFilters =
-    selectedAssignedUser !== "all" ||
-    selectedCardHolder !== "all" ||
-    selectedFillFilter !== "all" ||
-    search.trim().length > 0;
+  const activeFilterCount =
+    (selectedAssignedUser !== "all" ? 1 : 0) +
+    (selectedCardHolder !== "all" ? 1 : 0) +
+    (search.trim().length > 0 ? 1 : 0);
+
+  const hasActiveFilters = activeFilterCount > 0;
 
   const clearAllFilters = useCallback(() => {
     setSelectedAssignedUser("all");
     setSelectedCardHolder("all");
-    setSelectedFillFilter("all");
     setSearch("");
   }, []);
 
-  // Apply filters and sorting
+  // Apply unified filters and sorting
   const transactions = useMemo(() => {
     if (!rawTransactions) return rawTransactions;
 
-    let filtered = rawTransactions;
-
-    // Search by description OR alias
-    const q = search.trim().toLowerCase();
-    if (q) {
-      filtered = filtered.filter(
-        (t: any) =>
-          (t.description || "").toLowerCase().includes(q) ||
-          (t.alias || "").toLowerCase().includes(q)
-      );
-    }
-
-    // Filter by Card Holder
-    if (selectedCardHolder !== "all") {
-      filtered = filtered.filter((t: any) => t.card_holder === selectedCardHolder);
-    }
-
-    // Filter by Buyer (Quem comprou)
-    if (selectedAssignedUser === "unassigned") {
-      filtered = filtered.filter((t: any) => {
-        const type = t.type || "purchase";
-        return type !== "payment" && Number(t.amount) > 0 && (!t.transaction_assignments || t.transaction_assignments.length === 0);
-      });
-    } else if (selectedAssignedUser !== "all") {
-      filtered = filtered.filter((t: any) =>
-        t.transaction_assignments && t.transaction_assignments.some((a: any) => a.user_id === selectedAssignedUser)
-      );
-    }
-
-    // Filter by fill status
-    if (selectedFillFilter === "no-alias") {
-      filtered = filtered.filter((t: any) => {
-        const type = t.type || "purchase";
-        return type !== "payment" && Number(t.amount) > 0 && !t.alias;
-      });
-    } else if (selectedFillFilter === "no-assignment") {
-      filtered = filtered.filter((t: any) => {
-        const type = t.type || "purchase";
-        return type !== "payment" && Number(t.amount) > 0 && (!t.transaction_assignments || t.transaction_assignments.length === 0);
-      });
-    }
+    const filtered = filterTransactionsList(rawTransactions as any[], {
+      search,
+      selectedCardHolder,
+      selectedAssignedUser,
+    });
 
     // Sort by card_holder and then buyer
     return [...filtered].sort((a: any, b: any) => {
@@ -354,7 +331,7 @@ export default function TransactionsPage() {
       const assignedB = profileMap[idB] || idB;
       return assignedA.localeCompare(assignedB);
     });
-  }, [rawTransactions, search, selectedCardHolder, selectedAssignedUser, selectedFillFilter, profileMap]);
+  }, [rawTransactions, search, selectedCardHolder, selectedAssignedUser, profileMap]);
 
   // Selectable transactions (only purchases with positive amounts)
   const selectableTransactions = useMemo(() => {
@@ -374,19 +351,18 @@ export default function TransactionsPage() {
     });
     const total = actionable.length;
     const withAlias = actionable.filter((t: any) => !!t.alias).length;
-    const withAssignment = actionable.filter((t: any) => t.transaction_assignments && t.transaction_assignments.length > 0).length;
-    const partialAssignment = actionable.filter((t: any) => {
-      const assigns = t.transaction_assignments || [];
-      if (assigns.length === 0) return false;
-      const sum = assigns.reduce((s: number, a: any) => s + (Number(a.share_amount) || 0), 0);
-      return sum < Number(t.amount) - 0.05;
-    }).length;
+    const missingBuyerList = actionable.filter((t: any) => isTransactionMissingBuyer(t));
+    const partialAssignment = missingBuyerList.filter(
+      (t: any) => (t.transaction_assignments || []).some((a: any) => (Number(a.share_amount) || 0) > 0)
+    ).length;
+    const noAssignment = missingBuyerList.length - partialAssignment;
+    const withAssignment = total - missingBuyerList.length;
     return {
       total,
       withAlias,
       withAssignment,
       noAlias: total - withAlias,
-      noAssignment: total - withAssignment,
+      noAssignment,
       partialAssignment,
     };
   }, [rawTransactions]);
@@ -1233,23 +1209,37 @@ export default function TransactionsPage() {
           )}
 
           {/* 2. Quem comprou? (Primary People Filter with Photos) */}
-          {(assignedUsers.length > 0 || unassignedActionableCount > 0) && (
+          {(assignedUsers.length > 0 || unassignedActionableCount > 0 || selectedAssignedUser !== "all") && (
             <div className="space-y-2 pt-3 border-t border-border/60">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <ShoppingBag className="w-4 h-4 text-primary" />
                   <p className="text-xs sm:text-sm font-semibold text-foreground">Quem comprou?</p>
                 </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShowPhotosDialog(true)}
-                  className="h-7 px-2 text-xs text-muted-foreground hover:text-primary"
-                >
-                  <Camera className="w-3.5 h-3.5 mr-1" />
-                  {role === "admin" ? "Fotos das pessoas" : "Minha foto"}
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  {hasActiveFilters && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={clearAllFilters}
+                      className="h-7 px-2.5 text-xs border-primary/40 bg-primary/5 text-primary hover:bg-primary/10 font-semibold"
+                    >
+                      <RotateCcw className="w-3 h-3 mr-1" />
+                      Limpar filtros
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowPhotosDialog(true)}
+                    className="h-7 px-2 text-xs text-muted-foreground hover:text-primary"
+                  >
+                    <Camera className="w-3.5 h-3.5 mr-1" />
+                    {role === "admin" ? "Fotos das pessoas" : "Minha foto"}
+                  </Button>
+                </div>
               </div>
 
               <div className="flex items-start gap-1.5 rounded-lg bg-primary/5 border border-primary/15 px-2.5 py-1.5 text-[11px] sm:text-xs text-muted-foreground">
@@ -1273,7 +1263,7 @@ export default function TransactionsPage() {
                   Todos
                 </button>
 
-                {unassignedActionableCount > 0 && (
+                {(unassignedActionableCount > 0 || selectedAssignedUser === "unassigned") && (
                   <button
                     type="button"
                     onClick={() => setSelectedAssignedUser(selectedAssignedUser === "unassigned" ? "all" : "unassigned")}
@@ -1293,7 +1283,7 @@ export default function TransactionsPage() {
                 {assignedUsers.map((u, idx) => {
                   const colors = userColorMap[u.id] || USER_COLORS[idx % USER_COLORS.length];
                   const isSelected = selectedAssignedUser === u.id;
-                  const userCount = rawTransactions?.filter((t: any) => t.transaction_assignments?.some((a: any) => a.user_id === u.id)).length || 0;
+                  const userCount = rawTransactions?.filter((t: any) => isTransactionAssignedToUser(t, u.id)).length || 0;
                   return (
                     <button
                       type="button"
@@ -1374,29 +1364,56 @@ export default function TransactionsPage() {
 
           {/* Resumo de filtros ativos + Limpar em 1 toque */}
           {hasActiveFilters && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-dashed border-border/70 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-dashed border-border/70 text-xs">
               <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-                <span>Mostrando <strong className="text-foreground">{transactions?.length ?? 0}</strong> lançamento{(transactions?.length ?? 0) !== 1 ? "s" : ""}</span>
+                <span>
+                  Mostrando <strong className="text-foreground">{transactions?.length ?? 0}</strong> lançamento{(transactions?.length ?? 0) !== 1 ? "s" : ""}:
+                </span>
                 {selectedAssignedUser !== "all" && (
-                  <Badge variant="secondary" className="text-[11px] gap-1 font-normal">
-                    Quem comprou: {selectedAssignedUser === "unassigned" ? "Falta definir" : formatShortName(profileMap[selectedAssignedUser] || "")}
-                  </Badge>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAssignedUser("all")}
+                    title="Remover este filtro"
+                    className="inline-flex items-center gap-1 rounded-full bg-secondary hover:bg-secondary/80 text-secondary-foreground px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+                  >
+                    <span>
+                      Quem comprou: {selectedAssignedUser === "unassigned" ? "Falta definir" : formatShortName(profileMap[selectedAssignedUser] || "")}
+                    </span>
+                    <X className="w-3 h-3 opacity-70" />
+                  </button>
                 )}
                 {selectedCardHolder !== "all" && (
-                  <Badge variant="secondary" className="text-[11px] gap-1 font-normal">
-                    Cartão de {formatShortName(selectedCardHolder)}
-                  </Badge>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCardHolder("all")}
+                    title="Remover este filtro"
+                    className="inline-flex items-center gap-1 rounded-full bg-secondary hover:bg-secondary/80 text-secondary-foreground px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+                  >
+                    <span>Cartão de {formatShortName(selectedCardHolder)}</span>
+                    <X className="w-3 h-3 opacity-70" />
+                  </button>
+                )}
+                {search.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch("")}
+                    title="Limpar texto de busca"
+                    className="inline-flex items-center gap-1 rounded-full bg-secondary hover:bg-secondary/80 text-secondary-foreground px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+                  >
+                    <span>Busca: "{search.trim()}"</span>
+                    <X className="w-3 h-3 opacity-70" />
+                  </button>
                 )}
               </div>
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="sm"
                 onClick={clearAllFilters}
-                className="h-7 px-2.5 text-xs text-primary hover:text-primary"
+                className="h-8 px-3 text-xs border-primary/40 bg-primary/5 text-primary hover:bg-primary/10 font-semibold"
               >
-                <RotateCcw className="w-3 h-3 mr-1" />
-                Limpar filtros
+                <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                Limpar todos os filtros
               </Button>
             </div>
           )}
@@ -1434,12 +1451,24 @@ export default function TransactionsPage() {
         ) : transactions && transactions.length > 0 ? (
           transactions.map((t: any, i: number) => renderMobileCard(t, i))
         ) : (
-          <div className="p-8 text-center text-muted-foreground text-sm">
-            {selectedStatement === "all"
-              ? "Selecione uma fatura para ver os lançamentos"
-              : selectedFillFilter !== "all"
-                ? "Todos os lançamentos já estão preenchidos para este filtro! 🎉"
-                : "Nenhuma transação encontrada"}
+          <div className="p-8 text-center text-muted-foreground text-sm space-y-3 bg-card border border-dashed border-border rounded-xl">
+            <p>
+              {selectedStatement === "all"
+                ? "Selecione uma fatura para ver os lançamentos"
+                : selectedAssignedUser === "unassigned" && unassignedActionableCount === 0
+                  ? "Todos os lançamentos desta fatura já têm comprador definido! 🎉"
+                  : selectedAssignedUser === "unassigned" && unassignedActionableCount > 0
+                    ? `Existem ${unassignedActionableCount} lançamento(s) sem comprador nesta fatura, mas ocultos pela busca ou filtro de cartão.`
+                    : hasActiveFilters
+                      ? "Nenhum lançamento encontrado com os filtros selecionados."
+                      : "Nenhuma transação encontrada"}
+            </p>
+            {hasActiveFilters && (
+              <Button type="button" variant="outline" size="sm" onClick={clearAllFilters} className="font-semibold">
+                <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                Limpar filtros e ver todos
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -1732,10 +1761,26 @@ export default function TransactionsPage() {
                   })
                 ) : (
                   <tr>
-                    <td colSpan={10} className="p-8 text-center text-muted-foreground">
-                      {selectedStatement === "all"
-                        ? "Selecione uma fatura para ver os lançamentos"
-                        : "Nenhuma transação encontrada"}
+                    <td colSpan={10} className="p-10 text-center text-muted-foreground">
+                      <div className="space-y-3 flex flex-col items-center">
+                        <p>
+                          {selectedStatement === "all"
+                            ? "Selecione uma fatura para ver os lançamentos"
+                            : selectedAssignedUser === "unassigned" && unassignedActionableCount === 0
+                              ? "Todos os lançamentos desta fatura já têm comprador definido! 🎉"
+                              : selectedAssignedUser === "unassigned" && unassignedActionableCount > 0
+                                ? `Existem ${unassignedActionableCount} lançamento(s) sem comprador nesta fatura, mas ocultos pela busca ou filtro de cartão.`
+                                : hasActiveFilters
+                                  ? "Nenhum lançamento encontrado com os filtros selecionados."
+                                  : "Nenhuma transação encontrada"}
+                        </p>
+                        {hasActiveFilters && (
+                          <Button type="button" variant="outline" size="sm" onClick={clearAllFilters} className="font-semibold">
+                            <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                            Limpar filtros e ver todos
+                          </Button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 )}
@@ -1934,24 +1979,39 @@ export default function TransactionsPage() {
               );
             })()}
 
-            {/* Quick filter chips */}
-            <div className="flex items-center">
+            {/* Quick filter chips (unified with "Quem comprou?" + 1-tap Clear Filters) */}
+            <div className="flex items-center gap-2">
               <button
-                onClick={() => setSelectedFillFilter(selectedFillFilter === "no-assignment" ? "all" : "no-assignment")}
-                className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium border transition-all ${selectedFillFilter === "no-assignment"
-                  ? "border-amber-400 bg-amber-50 text-amber-900 shadow-sm"
+                type="button"
+                onClick={() =>
+                  setSelectedAssignedUser(selectedAssignedUser === "unassigned" ? "all" : "unassigned")
+                }
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium border transition-all ${selectedAssignedUser === "unassigned"
+                  ? "border-amber-400 bg-amber-50 text-amber-900 shadow-sm ring-1 ring-amber-400/30"
                   : "border-border bg-muted/40 text-muted-foreground active:bg-muted"
                   }`}
               >
                 <ClipboardList className="w-3.5 h-3.5 shrink-0" />
                 <span>Falta definir quem comprou</span>
-                <span className={`min-w-[20px] h-5 rounded-full text-[10px] font-bold flex items-center justify-center px-1.5 ${progressStats.noAssignment > 0
-                  ? selectedFillFilter === "no-assignment" ? "bg-amber-200 text-amber-900" : "bg-amber-100 text-amber-800"
+                <span className={`min-w-[20px] h-5 rounded-full text-[10px] font-bold flex items-center justify-center px-1.5 ${unassignedActionableCount > 0
+                  ? selectedAssignedUser === "unassigned" ? "bg-amber-200 text-amber-900" : "bg-amber-100 text-amber-800"
                   : "bg-emerald-100 text-emerald-700"
                   }`}>
-                  {progressStats.noAssignment}
+                  {unassignedActionableCount}
                 </span>
               </button>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="shrink-0 inline-flex items-center justify-center gap-1 rounded-lg px-3 py-2 text-xs font-semibold border border-primary/40 bg-primary/10 text-primary active:scale-95 transition-all"
+                  title="Limpar todos os filtros ativos"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Limpar</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
