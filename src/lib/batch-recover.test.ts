@@ -237,4 +237,128 @@ describe("batch-recover", () => {
     expect(adminIfood.users.find((u) => u.userId === "u-samuel")?.validationStatus).toBe("confirmed");
     expect(adminIfood.users.find((u) => u.userId === "u-renata")?.validationStatus).toBe("pending");
   });
+
+  describe("parcelas diferentes na MESMA loja", () => {
+    const run = (currentTxs: StatementTransactionRow[], historyTxs: HistoryTransactionInput[]) =>
+      buildBatchSuggestions({
+        currentTransactions: currentTxs,
+        historyTransactions: historyTxs,
+        statementLabels: {},
+        validations: [],
+        profileMap: PROFILES,
+        currentUserId: "u-samuel",
+        isAdmin: true,
+      });
+
+    const tx = (id: string, description: string, amount: number): StatementTransactionRow => ({
+      id,
+      description,
+      alias: null,
+      amount,
+      statement_id: "stmt-cur",
+      transaction_assignments: [],
+    });
+
+    const hist = (
+      id: string,
+      description: string,
+      amount: number,
+      alias: string,
+      user: string,
+      distance = 1
+    ): HistoryTransactionInput => ({
+      id,
+      description,
+      alias,
+      amount,
+      statement_id: `stmt-prev-${distance}`,
+      distance,
+      transaction_assignments: [{ user_id: user, share_amount: amount }],
+    });
+
+    it("cada compra recebe o apelido da sua própria cadeia de parcelas (mesmo total, valores diferentes)", () => {
+      const res = run(
+        [tx("tv", "MAGAZINE LUIZA PARC 03/10", 350), tx("geladeira", "MAGAZINE LUIZA PARC 05/10", 280)],
+        [
+          hist("h-tv", "MAGAZINE LUIZA PARC 02/10", 350, "TV Sala", "u-samuel"),
+          hist("h-gel", "MAGAZINE LUIZA PARC 04/10", 280, "Geladeira", "u-renata"),
+        ]
+      );
+      const tv = res.suggestions.find((s) => s.txId === "tv")!;
+      const gel = res.suggestions.find((s) => s.txId === "geladeira")!;
+      expect(tv.suggestedAlias).toBe("TV Sala");
+      expect(tv.users.map((u) => u.userId)).toEqual(["u-samuel"]);
+      expect(gel.suggestedAlias).toBe("Geladeira");
+      expect(gel.users.map((u) => u.userId)).toEqual(["u-renata"]);
+    });
+
+    it("mesmo valor e mesmo total: a sequência de parcelas decide (4/10 → 3/10, 3/10 → 2/10)", () => {
+      const res = run(
+        [tx("a", "LOJA X PARC 04/10", 100), tx("b", "LOJA X PARC 03/10", 100)],
+        [
+          hist("h-a", "LOJA X PARC 03/10", 100, "Compra A", "u-samuel"),
+          hist("h-b", "LOJA X PARC 02/10", 100, "Compra B", "u-renata"),
+        ]
+      );
+      expect(res.suggestions.find((s) => s.txId === "a")!.suggestedAlias).toBe("Compra A");
+      expect(res.suggestions.find((s) => s.txId === "b")!.suggestedAlias).toBe("Compra B");
+    });
+
+    it("não herda apelido de outra compra parcelada da loja quando a parcela anterior não existe", () => {
+      const res = run(
+        [tx("nova", "MAGAZINE LUIZA PARC 02/12", 199.9)],
+        [hist("h-outra", "MAGAZINE LUIZA PARC 06/10", 350, "TV Sala", "u-samuel")]
+      );
+      const all = [...res.suggestions, ...res.notFound];
+      const nova = all.find((s) => s.txId === "nova")!;
+      expect(nova.suggestedAlias).toBeNull();
+      expect(nova.source).not.toBe("installment");
+    });
+
+    it("1ª parcela de uma compra nova não herda apelido de outra compra parcelada da mesma loja", () => {
+      const res = run(
+        [tx("nova", "MAGAZINE LUIZA PARC 01/10", 350)],
+        [hist("h-outra", "MAGAZINE LUIZA PARC 03/10", 350, "TV Sala", "u-samuel")]
+      );
+      const nova = [...res.suggestions, ...res.notFound].find((s) => s.txId === "nova")!;
+      expect(nova.suggestedAlias).toBeNull();
+      expect(nova.confidence).toBeLessThan(60);
+    });
+
+    it("dois lançamentos atuais não podem usar a mesma parcela anterior", () => {
+      const res = run(
+        [tx("a", "LOJA Y PARC 02/05", 80), tx("b", "LOJA Y PARC 02/05", 80)],
+        [hist("h-1", "LOJA Y PARC 01/05", 80, "Fone", "u-samuel")]
+      );
+      const aliases = res.suggestions.map((s) => s.suggestedAlias).filter(Boolean);
+      expect(aliases).toEqual(["Fone"]);
+    });
+
+    it("desempata pelo titular do cartão (card_holder) quando duas compras na mesma loja têm mesma parcela e mesmo valor", () => {
+      const res = run(
+        [
+          { ...tx("sam", "AMAZON PARC 03/10", 150), card_holder: "SAMUEL SOUZA RIDAN" },
+          { ...tx("ren", "AMAZON PARC 03/10", 150), card_holder: "RENATA R R RIDAN" },
+        ],
+        [
+          { ...hist("h-sam", "AMAZON PARC 02/10", 150, "Monitor", "u-samuel"), card_holder: "SAMUEL SOUZA RIDAN" },
+          { ...hist("h-ren", "AMAZON PARC 02/10", 150, "Kindle", "u-renata"), card_holder: "RENATA R R RIDAN" },
+        ]
+      );
+      expect(res.suggestions.find((s) => s.txId === "sam")!.suggestedAlias).toBe("Monitor");
+      expect(res.suggestions.find((s) => s.txId === "ren")!.suggestedAlias).toBe("Kindle");
+    });
+
+    it("busca apelido em mês mais antigo apenas se for a mesma cadeia", () => {
+      const res = run(
+        [tx("tv", "MAGAZINE LUIZA PARC 04/10", 350)],
+        [
+          { ...hist("h-tv-1", "MAGAZINE LUIZA PARC 03/10", 350, "", "u-samuel", 1), alias: null },
+          hist("h-outra-2", "MAGAZINE LUIZA PARC 05/10", 350, "Geladeira", "u-renata", 2),
+          hist("h-tv-2", "MAGAZINE LUIZA PARC 02/10", 350, "TV Sala", "u-samuel", 2),
+        ]
+      );
+      expect(res.suggestions.find((s) => s.txId === "tv")!.suggestedAlias).toBe("TV Sala");
+    });
+  });
 });

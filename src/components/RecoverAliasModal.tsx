@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { History, CheckCircle, AlertCircle, Loader2, User, CreditCard, Calendar, FileText, Tag } from "lucide-react";
 import { parseInstallment } from "@/components/InstallmentModal";
+import { normalizeMerchant, scoreInstallmentChainMatch } from "@/lib/batch-recover";
 
 interface RecoverAliasModalProps {
   open: boolean;
@@ -206,7 +207,7 @@ export default function RecoverAliasModal({ open, onOpenChange, transaction, pro
           .in("statement_id", windowIds)
           .ilike("description", `${searchPattern}%`)
           .order("created_at", { ascending: false })
-          .limit(50);
+          .limit(200);
 
         if (fetchErr) {
           log(`Erro na busca: ${fetchErr.message}`);
@@ -226,90 +227,71 @@ export default function RecoverAliasModal({ open, onOpenChange, transaction, pro
           return;
         }
 
-        // Score each candidate based on how well it matches
-        // Key matching criteria:
-        // 1. Total installments must match (e.g., /10 == /10) — most important
-        // 2. Amount must be similar (±R$1.00)
-        // 3. Previous installment number (current - 1) is a bonus
-        const scored = candidates.map((c: any) => {
-          const cParsed = parseInstallment(c.description || "");
-          const cAmount = Math.abs(Number(c.amount));
-          let score = 0;
+        // Score each candidate — only candidates that are provably a PREVIOUS installment of the
+        // SAME purchase are accepted (same total, coherent sequence for the month distance and
+        // compatible amount). This prevents copying the alias of a different installment purchase
+        // made at the same store.
+        const currentMerchant = normalizeMerchant(transaction.description);
+        const scored = candidates
+          .filter((c: any) => c.id !== transaction.id)
+          .map((c: any) => {
+            const cParsed = parseInstallment(c.description || "");
+            const cAmount = Math.abs(Number(c.amount));
+            const distance = stmtDistance[c.statement_id] || 5;
+            const amountDiff = Math.abs(cAmount - txAmount);
+            if (!cParsed) return { ...c, score: null, cParsed, amountDiff, distance };
 
-          if (cParsed) {
-            // Total installments match — critical differentiator (e.g., /10 vs /12)
-            if (cParsed.total === parsed.total) {
-              score += 100;
-              log(`  ✓ "${c.description}" total match: /${cParsed.total}`);
+            let score = scoreInstallmentChainMatch(
+              { current: parsed.current, total: parsed.total, amount: txAmount },
+              { current: cParsed.current, total: cParsed.total, amount: cAmount, distance }
+            );
+            if (score !== null) {
+              if (normalizeMerchant(c.description || "") === currentMerchant) score += 30;
+              if (c.transaction_assignments && c.transaction_assignments.length > 0) score += 20;
+              if (c.alias) score += 10;
+              score += (6 - distance) * 3;
             }
-            // Previous installment number bonus
-            if (cParsed.current === parsed.current - 1 && cParsed.total === parsed.total) {
-              score += 50;
-            }
-          }
+            return { ...c, score, cParsed, amountDiff, distance };
+          });
 
-          // Amount similarity (within R$1.00 tolerance)
-          const amountDiff = Math.abs(cAmount - txAmount);
-          if (amountDiff < 0.05) {
-            score += 80; // Near exact match
-          } else if (amountDiff < 1.00) {
-            score += 60; // Close match (small rounding differences)
-          } else if (amountDiff < 5.00) {
-            score += 20; // Rough match
-          }
-
-          // Bonus for having alias set
-          if (c.alias) {
-            score += 30;
-          }
-
-          // Bonus for having assignments
-          if (c.transaction_assignments && c.transaction_assignments.length > 0) {
-            score += 10;
-          }
-
-          // Recency bonus: prioritize the most recent statements
-          // distance 1 (mês passado) = +25 ... distance 5 = +5
-          const distance = stmtDistance[c.statement_id] || 5;
-          score += (6 - distance) * 5;
-
-          return { ...c, score, cParsed, amountDiff, distance };
-        });
-
-        // Sort by score descending
-        scored.sort((a: any, b: any) => b.score - a.score);
-
-        log("--- Ranking de candidatos ---");
-        scored.slice(0, 8).forEach((c: any, i: number) => {
+        log("--- Candidatos ---");
+        scored.slice(0, 12).forEach((c: any) => {
           const parcInfo = c.cParsed ? `${c.cParsed.current}/${c.cParsed.total}` : "?";
           const aliasInfo = c.alias ? `"${c.alias}"` : "(sem apelido)";
-          const assignInfo = c.transaction_assignments?.length ? `${c.transaction_assignments.length} atrib.` : "sem atrib.";
-          log(`  #${i + 1} score=${c.score} | ${aliasInfo} | ${assignInfo} | ${parcInfo} | -${c.distance} mês(es) | R$ ${c.amount} (diff=${c.amountDiff.toFixed(2)}) | "${c.description}"`);
+          const status = c.score === null ? "❌ outra compra" : `✓ score=${c.score}`;
+          log(`  ${status} | ${aliasInfo} | ${parcInfo} | -${c.distance} mês(es) | R$ ${c.amount} (diff=${c.amountDiff.toFixed(2)}) | "${c.description}"`);
         });
 
-        // Pick the best match (must have a minimum score to be considered valid)
-        const best = scored[0];
-        if (best && best.score >= 80) {
-          const info = best.alias ? `apelido "${best.alias}"` : "sem apelido, mas com info de atribuição";
-          log(`✅ Melhor match: ${info} (score ${best.score})`);
-          setFound(extractResult(best));
+        const valid = scored.filter((c: any) => c.score !== null);
+        valid.sort((a: any, b: any) => b.score - a.score);
+
+        const best = valid[0];
+        if (best) {
+          // If the best match has no alias, take it from another month of the SAME chain
+          let aliasSource = best;
+          if (!best.alias) {
+            const sameChainWithAlias = valid
+              .filter((c: any) =>
+                c.alias &&
+                c.distance !== best.distance &&
+                c.cParsed.total === best.cParsed.total &&
+                Math.abs(Math.abs(Number(c.amount)) - Math.abs(Number(best.amount))) < 0.05 &&
+                best.cParsed.current - c.cParsed.current === c.distance - best.distance
+              )
+              .sort((a: any, b: any) => a.distance - b.distance);
+            if (sameChainWithAlias[0]) aliasSource = sameChainWithAlias[0];
+          }
+          const info = aliasSource.alias ? `apelido "${aliasSource.alias}"` : "sem apelido, mas com info de atribuição";
+          log(`✅ Parcela anterior da mesma compra: ${info} (score ${best.score})`);
+          setFound({ ...extractResult(best), alias: aliasSource.alias });
           setDebugInfo(logs.join("\n"));
           setLoading(false);
           return;
         }
 
-        // If best score is low, still try but warn
-        if (best && best.score > 0) {
-          const info = best.alias ? `apelido "${best.alias}"` : "sem apelido";
-          log(`⚠️ Match de baixa confiança: ${info} (score ${best.score})`);
-          setFound(extractResult(best));
-          setDebugInfo(logs.join("\n"));
-          setLoading(false);
-          return;
-        }
-
-        log("❌ Nenhum match adequado encontrado.");
+        log("❌ Nenhuma parcela anterior da MESMA compra encontrada (mesma loja, mas parcelas/valores diferentes).");
         setNotFound(true);
+        setNotFoundMessage("Não encontramos a parcela anterior desta mesma compra. Existem outras compras parceladas nesta loja, mas com número de parcelas, sequência ou valor diferentes — defina o apelido manualmente.");
         setDebugInfo(logs.join("\n"));
       } catch (err) {
         console.error("Error searching alias:", err);

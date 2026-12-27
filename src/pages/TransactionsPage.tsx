@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { Search, CheckCircle, Users, User, Plus, CreditCard, AlertTriangle, Scissors, Receipt, X, UserPlus, Calendar, Layers, Trash2, CalendarClock, History, ClipboardList, Download, Pencil, Camera, ChevronLeft, ChevronRight, ShoppingBag, RotateCcw } from "lucide-react";
+import { Search, CheckCircle, Users, User, Plus, CreditCard, AlertTriangle, Scissors, Receipt, X, UserPlus, Calendar, Layers, Trash2, CalendarClock, History, ClipboardList, Download, Pencil, Camera, ChevronLeft, ChevronRight, ShoppingBag, RotateCcw, Info } from "lucide-react";
 
 const MONTH_NAMES_FULL = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 import { motion, AnimatePresence } from "framer-motion";
@@ -297,7 +297,7 @@ export default function TransactionsPage() {
   // Apply filters and sorting
   const transactions = useMemo(() => {
     if (!rawTransactions) return rawTransactions;
-    
+
     let filtered = rawTransactions;
 
     // Search by description OR alias
@@ -309,12 +309,12 @@ export default function TransactionsPage() {
           (t.alias || "").toLowerCase().includes(q)
       );
     }
-    
+
     // Filter by Card Holder
     if (selectedCardHolder !== "all") {
       filtered = filtered.filter((t: any) => t.card_holder === selectedCardHolder);
     }
-    
+
     // Filter by Buyer (Quem comprou)
     if (selectedAssignedUser === "unassigned") {
       filtered = filtered.filter((t: any) => {
@@ -322,7 +322,7 @@ export default function TransactionsPage() {
         return type !== "payment" && Number(t.amount) > 0 && (!t.transaction_assignments || t.transaction_assignments.length === 0);
       });
     } else if (selectedAssignedUser !== "all") {
-      filtered = filtered.filter((t: any) => 
+      filtered = filtered.filter((t: any) =>
         t.transaction_assignments && t.transaction_assignments.some((a: any) => a.user_id === selectedAssignedUser)
       );
     }
@@ -342,7 +342,7 @@ export default function TransactionsPage() {
 
     // Sort by card_holder and then buyer
     return [...filtered].sort((a: any, b: any) => {
-      const holderA = a.card_holder || "ZZZZ"; 
+      const holderA = a.card_holder || "ZZZZ";
       const holderB = b.card_holder || "ZZZZ";
       const holderDiff = holderA.localeCompare(holderB);
       if (holderDiff !== 0) return holderDiff;
@@ -590,6 +590,39 @@ export default function TransactionsPage() {
 
   const formatBRL = (v: number) => v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+  // Installment helper: returns small "Parcela X/Y · Total R$ Z" info for installment purchases
+  const getInstallmentInfo = (t: any) => {
+    if ((t.type || "purchase") === "payment") return null;
+    const parsed = parseInstallment(t.description || "");
+    if (!parsed) return null;
+    const installmentValue = Math.abs(Number(t.amount) || 0);
+    if (installmentValue <= 0) return null;
+    return {
+      current: parsed.current,
+      total: parsed.total,
+      installmentValue,
+      totalValue: Math.round(installmentValue * parsed.total * 100) / 100,
+    };
+  };
+
+  const renderInstallmentInfo = (t: any, align: "left" | "right" = "right") => {
+    const info = getInstallmentInfo(t);
+    if (!info) return null;
+    return (
+      <div
+        className={`flex flex-col leading-tight mt-0.5 ${align === "right" ? "items-end text-right" : "items-start text-left"}`}
+        title={`Parcela ${info.current} de ${info.total} · Valor da parcela R$ ${formatBRL(info.installmentValue)} · Valor total da compra R$ ${formatBRL(info.totalValue)}`}
+      >
+        <span className="text-[10px] font-medium text-primary/80 whitespace-nowrap">
+          Parcela {info.current}/{info.total}
+        </span>
+        <span className="text-[10px] font-normal text-muted-foreground whitespace-nowrap">
+          Total R$ {formatBRL(info.totalValue)}
+        </span>
+      </div>
+    );
+  };
+
   // Render a single mobile transaction card
   const renderMobileCard = (t: any, i: number) => {
     const hasAssignment = t.transaction_assignments && t.transaction_assignments.length > 0;
@@ -602,9 +635,8 @@ export default function TransactionsPage() {
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: Math.min(i * 0.02, 0.4) }}
-        className={`bg-card border rounded-xl p-4 space-y-3 active:bg-muted/40 transition-colors ${
-          isSelected ? "border-primary/50 bg-primary/5 ring-1 ring-primary/20" : "border-border"
-        }`}
+        className={`bg-card border rounded-xl p-4 space-y-3 active:bg-muted/40 transition-colors ${isSelected ? "border-primary/50 bg-primary/5 ring-1 ring-primary/20" : "border-border"
+          }`}
       >
         {/* Row 1: Checkbox + Description + Amount */}
         <div className="flex items-start gap-3">
@@ -628,26 +660,26 @@ export default function TransactionsPage() {
                   </span>
                 </div>
               )}
-              
+
               <div className="mt-1">
                 {editingAliasId === t.id ? (
                   <div className="flex items-center gap-1">
-                     <Input
-                        value={aliasValue}
-                        onChange={(e) => setAliasValue(e.target.value)}
-                        className="h-7 text-xs w-full px-2"
-                        autoFocus
-                        onKeyDown={(e) => {
-                            if (e.key === "Enter") updateAlias.mutate({ id: t.id, alias: aliasValue.trim() || null });
-                            if (e.key === "Escape") setEditingAliasId(null);
-                        }}
-                     />
-                     <Button size="icon" variant="ghost" className="h-6 w-6 text-primary shrink-0" onClick={() => updateAlias.mutate({ id: t.id, alias: aliasValue.trim() || null })}>
-                        <CheckCircle className="h-4 w-4" />
-                     </Button>
-                     <Button size="icon" variant="ghost" className="h-6 w-6 text-muted-foreground shrink-0" onClick={() => setEditingAliasId(null)}>
-                        <X className="h-4 w-4" />
-                     </Button>
+                    <Input
+                      value={aliasValue}
+                      onChange={(e) => setAliasValue(e.target.value)}
+                      className="h-7 text-xs w-full px-2"
+                      autoFocus
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") updateAlias.mutate({ id: t.id, alias: aliasValue.trim() || null });
+                        if (e.key === "Escape") setEditingAliasId(null);
+                      }}
+                    />
+                    <Button size="icon" variant="ghost" className="h-6 w-6 text-primary shrink-0" onClick={() => updateAlias.mutate({ id: t.id, alias: aliasValue.trim() || null })}>
+                      <CheckCircle className="h-4 w-4" />
+                    </Button>
+                    <Button size="icon" variant="ghost" className="h-6 w-6 text-muted-foreground shrink-0" onClick={() => setEditingAliasId(null)}>
+                      <X className="h-4 w-4" />
+                    </Button>
                   </div>
                 ) : (
                   <div className="flex items-center gap-1 group/alias-mobile flex-wrap">
@@ -695,10 +727,13 @@ export default function TransactionsPage() {
                 </Button>
               </div>
             ) : (
-              <div className="flex items-center gap-1">
-                <p className={`text-base font-heading font-bold whitespace-nowrap ${type === "payment" || Number(t.amount) < 0 ? "text-green-600" : type === "interest" ? "text-destructive" : ""}`}>
-                  {type === "payment" ? "- " : ""}{Number(t.amount) < 0 ? "- " : ""}R$ {Math.abs(Number(t.amount)).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                </p>
+              <div className="flex items-start gap-1">
+                <div className="flex flex-col items-end">
+                  <p className={`text-base font-heading font-bold whitespace-nowrap ${type === "payment" || Number(t.amount) < 0 ? "text-green-600" : type === "interest" ? "text-destructive" : ""}`}>
+                    {type === "payment" ? "- " : ""}{Number(t.amount) < 0 ? "- " : ""}R$ {Math.abs(Number(t.amount)).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                  </p>
+                  {renderInstallmentInfo(t)}
+                </div>
                 {role === "admin" && (
                   <Button
                     variant="ghost"
@@ -849,11 +884,10 @@ export default function TransactionsPage() {
               onClick={() => setShowBatchRecover(true)}
               size="sm"
               variant="outline"
-              className={`relative ${
-                role === "admin" && rejectedValidationCount > 0
-                  ? "border-rose-300 bg-rose-50/80 text-rose-800 hover:bg-rose-100 hover:text-rose-900"
-                  : "border-amber-300 bg-amber-50/80 text-amber-800 hover:bg-amber-100 hover:text-amber-900"
-              }`}
+              className={`relative ${role === "admin" && rejectedValidationCount > 0
+                ? "border-rose-300 bg-rose-50/80 text-rose-800 hover:bg-rose-100 hover:text-rose-900"
+                : "border-amber-300 bg-amber-50/80 text-amber-800 hover:bg-amber-100 hover:text-amber-900"
+                }`}
               title={
                 role === "admin"
                   ? "Ver validações de todos os usuários e sugerir atribuições em lote"
@@ -864,9 +898,8 @@ export default function TransactionsPage() {
               <span className="hidden sm:inline">{role === "admin" ? "Recuperar em Lote" : "Validar Histórico"}</span>
               <span className="sm:hidden">{role === "admin" ? "Lote" : "Validar"}</span>
               {(progressStats.noAssignment + progressStats.partialAssignment > 0 || (role === "admin" && rejectedValidationCount > 0)) && (
-                <span className={`absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] rounded-full text-white text-[10px] font-bold flex items-center justify-center px-1 ${
-                  role === "admin" && rejectedValidationCount > 0 ? "bg-rose-500" : "bg-amber-500"
-                }`}>
+                <span className={`absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] rounded-full text-white text-[10px] font-bold flex items-center justify-center px-1 ${role === "admin" && rejectedValidationCount > 0 ? "bg-rose-500" : "bg-amber-500"
+                  }`}>
                   {role === "admin" && rejectedValidationCount > 0
                     ? rejectedValidationCount
                     : progressStats.noAssignment + progressStats.partialAssignment}
@@ -912,15 +945,15 @@ export default function TransactionsPage() {
                     <p className="text-3xl sm:text-4xl md:text-5xl font-heading font-bold text-white tracking-tight">
                       R$ {formatBRL(summary.openBalance > 0 ? summary.openBalance : 0)}
                     </p>
-                     <p className="text-white/60 text-xs sm:text-sm mt-1.5 sm:mt-2">
-                       {summary.previousBalance > 0 && (
-                         <>Saldo anterior: <span className="text-white/90 font-medium">R$ {formatBRL(summary.previousBalance)}</span> · </>
-                       )}
-                       Total da fatura: <span className="text-white/90 font-medium">R$ {formatBRL(summary.totalCharges)}</span>
-                       {summary.payments > 0 && (
-                         <> · Pagamentos: <span className="text-white/90 font-medium">- R$ {formatBRL(summary.payments)}</span></>
-                       )}
-                     </p>
+                    <p className="text-white/60 text-xs sm:text-sm mt-1.5 sm:mt-2">
+                      {summary.previousBalance > 0 && (
+                        <>Saldo anterior: <span className="text-white/90 font-medium">R$ {formatBRL(summary.previousBalance)}</span> · </>
+                      )}
+                      Total da fatura: <span className="text-white/90 font-medium">R$ {formatBRL(summary.totalCharges)}</span>
+                      {summary.payments > 0 && (
+                        <> · Pagamentos: <span className="text-white/90 font-medium">- R$ {formatBRL(summary.payments)}</span></>
+                      )}
+                    </p>
                   </div>
                   <div className="bg-white/10 backdrop-blur-sm rounded-xl p-3 sm:p-4 border border-white/10">
                     <p className="text-white/70 text-[10px] sm:text-xs font-medium uppercase tracking-wide">Total Fatura (Compras + Juros)</p>
@@ -1002,26 +1035,18 @@ export default function TransactionsPage() {
                       <Users className="w-4 h-4 text-muted-foreground" />
                       <p className="text-sm font-medium text-muted-foreground">Quanto cada um gastou</p>
                     </div>
-                    <span className="text-[11px] text-muted-foreground hidden sm:inline">
-                      Toque em uma pessoa para filtrar
-                    </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 md:gap-3">
                     {Object.entries(summary.byUser).map(([uid, info], idx) => {
                       const colors = userColorMap[uid] || USER_COLORS[0];
                       const percent = summary.totalCharges > 0 ? (info.total / summary.totalCharges) * 100 : 0;
-                      const isFilteredUser = selectedAssignedUser === uid;
                       return (
-                        <motion.button
-                          type="button"
+                        <motion.div
                           key={uid}
-                          onClick={() => setSelectedAssignedUser(isFilteredUser ? "all" : uid)}
                           initial={{ opacity: 0, scale: 0.95 }}
                           animate={{ opacity: 1, scale: 1 }}
                           transition={{ delay: 0.3 + idx * 0.05 }}
-                          className={`relative text-left rounded-xl border ${colors.border} ${colors.bg} p-3 md:p-4 overflow-hidden transition-all active:scale-[0.99] ${
-                            isFilteredUser ? `ring-2 ${colors.ring} shadow-sm` : "hover:brightness-95"
-                          }`}
+                          className={`relative text-left rounded-xl border ${colors.border} ${colors.bg} p-3 md:p-4 overflow-hidden`}
                         >
                           <div
                             className="absolute bottom-0 left-0 h-1 opacity-60"
@@ -1046,7 +1071,7 @@ export default function TransactionsPage() {
                               <p className="text-[10px] md:text-xs text-muted-foreground">{percent.toFixed(0)}% do total</p>
                             </div>
                           </div>
-                        </motion.button>
+                        </motion.div>
                       );
                     })}
                   </div>
@@ -1122,11 +1147,10 @@ export default function TransactionsPage() {
                 <button
                   type="button"
                   onClick={() => handleSelectMonth("all")}
-                  className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${
-                    selectedMonthKey === "all"
-                      ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
-                      : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
-                  }`}
+                  className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${selectedMonthKey === "all"
+                    ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
+                    : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
+                    }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
                   Todas
@@ -1139,19 +1163,17 @@ export default function TransactionsPage() {
                       type="button"
                       key={g.key}
                       onClick={() => handleSelectMonth(g.key)}
-                      className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${
-                        isSelected
-                          ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
-                          : isCurrentMonth
-                            ? "border-primary/40 bg-primary/5 text-foreground hover:bg-primary/10"
-                            : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
-                      }`}
+                      className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border-2 transition-all duration-200 ${isSelected
+                        ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
+                        : isCurrentMonth
+                          ? "border-primary/40 bg-primary/5 text-foreground hover:bg-primary/10"
+                          : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
+                        }`}
                     >
                       {MONTH_NAMES_FULL[(g.month || 1) - 1]} {g.year}
                       {isCurrentMonth && (
-                        <span className={`text-[10px] font-bold uppercase tracking-wide rounded-full px-1.5 py-0.5 ${
-                          isSelected ? "bg-primary text-primary-foreground" : "bg-primary/15 text-primary"
-                        }`}>
+                        <span className={`text-[10px] font-bold uppercase tracking-wide rounded-full px-1.5 py-0.5 ${isSelected ? "bg-primary text-primary-foreground" : "bg-primary/15 text-primary"
+                          }`}>
                           Atual
                         </span>
                       )}
@@ -1171,15 +1193,13 @@ export default function TransactionsPage() {
                         key={s.id}
                         whileTap={{ scale: 0.97 }}
                         onClick={() => setSelectedStatement(s.id)}
-                        className={`relative flex-1 sm:flex-initial sm:flex-shrink-0 inline-flex items-center justify-center sm:justify-start gap-2 rounded-xl border-2 px-3.5 py-2 text-left transition-all duration-200 ${
-                          isSelected
-                            ? "border-primary bg-primary/10 shadow-sm ring-1 ring-primary/20"
-                            : "border-border bg-card hover:border-muted-foreground/30 hover:bg-muted/40"
-                        }`}
+                        className={`relative flex-1 sm:flex-initial sm:flex-shrink-0 inline-flex items-center justify-center sm:justify-start gap-2 rounded-xl border-2 px-3.5 py-2 text-left transition-all duration-200 ${isSelected
+                          ? "border-primary bg-primary/10 shadow-sm ring-1 ring-primary/20"
+                          : "border-border bg-card hover:border-muted-foreground/30 hover:bg-muted/40"
+                          }`}
                       >
-                        <div className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
-                          isSelected ? "gradient-primary" : "bg-muted"
-                        }`}>
+                        <div className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${isSelected ? "gradient-primary" : "bg-muted"
+                          }`}>
                           <CreditCard className={`w-3.5 h-3.5 ${isSelected ? "text-white" : "text-muted-foreground"}`} />
                         </div>
                         <span className={`text-sm font-bold truncate ${isSelected ? "text-primary" : "text-foreground"}`}>
@@ -1213,15 +1233,22 @@ export default function TransactionsPage() {
                 </Button>
               </div>
 
+              <div className="flex items-start gap-1.5 rounded-lg bg-primary/5 border border-primary/15 px-2.5 py-1.5 text-[11px] sm:text-xs text-muted-foreground">
+                <Info className="w-3.5 h-3.5 text-primary shrink-0 mt-0.5" />
+                <span>
+                  Toque em uma pessoa para ver <strong className="text-foreground font-semibold">somente as compras dela</strong>.
+                  Toque de novo (ou em <strong className="text-foreground font-semibold">Todos</strong>) para voltar a ver tudo.
+                </span>
+              </div>
+
               <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide -mx-1 px-1">
                 <button
                   type="button"
                   onClick={() => setSelectedAssignedUser("all")}
-                  className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 min-h-[38px] text-xs sm:text-sm font-medium border-2 transition-all duration-200 ${
-                    selectedAssignedUser === "all"
-                      ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
-                      : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
-                  }`}
+                  className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 min-h-[38px] text-xs sm:text-sm font-medium border-2 transition-all duration-200 ${selectedAssignedUser === "all"
+                    ? "border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
+                    : "border-border bg-card text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
+                    }`}
                 >
                   <Users className="w-3.5 h-3.5" />
                   Todos
@@ -1231,11 +1258,10 @@ export default function TransactionsPage() {
                   <button
                     type="button"
                     onClick={() => setSelectedAssignedUser(selectedAssignedUser === "unassigned" ? "all" : "unassigned")}
-                    className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 min-h-[38px] text-xs sm:text-sm font-medium border-2 transition-all duration-200 ${
-                      selectedAssignedUser === "unassigned"
-                        ? "border-amber-500 bg-amber-500/15 text-amber-800 shadow-sm ring-1 ring-amber-500/20"
-                        : "border-amber-300/70 bg-amber-500/5 text-amber-800 hover:bg-amber-500/10"
-                    }`}
+                    className={`flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 min-h-[38px] text-xs sm:text-sm font-medium border-2 transition-all duration-200 ${selectedAssignedUser === "unassigned"
+                      ? "border-amber-500 bg-amber-500/15 text-amber-800 shadow-sm ring-1 ring-amber-500/20"
+                      : "border-amber-300/70 bg-amber-500/5 text-amber-800 hover:bg-amber-500/10"
+                      }`}
                   >
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
                     <span>Falta definir</span>
@@ -1254,11 +1280,10 @@ export default function TransactionsPage() {
                       type="button"
                       key={u.id}
                       onClick={() => setSelectedAssignedUser(isSelected ? "all" : u.id)}
-                      className={`flex-shrink-0 inline-flex items-center gap-2 rounded-full pl-1.5 pr-3 py-1 min-h-[38px] text-xs sm:text-sm font-medium border-2 transition-all duration-200 ${
-                        isSelected
-                          ? `${colors.border} ${colors.bg} ${colors.text} shadow-sm ring-1 ${colors.ring}`
-                          : "border-border bg-card text-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
-                      }`}
+                      className={`flex-shrink-0 inline-flex items-center gap-2 rounded-full pl-1.5 pr-3 py-1 min-h-[38px] text-xs sm:text-sm font-medium border-2 transition-all duration-200 ${isSelected
+                        ? `${colors.border} ${colors.bg} ${colors.text} shadow-sm ring-1 ${colors.ring}`
+                        : "border-border bg-card text-foreground hover:border-muted-foreground/30 hover:bg-muted/40"
+                        }`}
                     >
                       <UserAvatar
                         name={u.name}
@@ -1267,9 +1292,8 @@ export default function TransactionsPage() {
                         size="sm"
                       />
                       <span className="whitespace-nowrap">{formatShortName(u.name)}</span>
-                      <span className={`text-[11px] px-1.5 py-0.5 rounded-full font-semibold ${
-                        isSelected ? `${colors.bg} ${colors.text}` : "bg-muted text-muted-foreground"
-                      }`}>
+                      <span className={`text-[11px] px-1.5 py-0.5 rounded-full font-semibold ${isSelected ? `${colors.bg} ${colors.text}` : "bg-muted text-muted-foreground"
+                        }`}>
                         {userCount}
                       </span>
                     </button>
@@ -1303,9 +1327,8 @@ export default function TransactionsPage() {
 
             {cardHolders.length > 0 && (
               <Select value={selectedCardHolder} onValueChange={setSelectedCardHolder}>
-                <SelectTrigger className={`h-10 sm:w-[240px] rounded-xl text-xs sm:text-sm ${
-                  selectedCardHolder !== "all" ? "border-primary bg-primary/5 text-primary font-semibold" : ""
-                }`}>
+                <SelectTrigger className={`h-10 sm:w-[240px] rounded-xl text-xs sm:text-sm ${selectedCardHolder !== "all" ? "border-primary bg-primary/5 text-primary font-semibold" : ""
+                  }`}>
                   <div className="flex items-center gap-2 truncate">
                     <CreditCard className="w-4 h-4 shrink-0 text-muted-foreground" />
                     <span className="truncate">
@@ -1395,7 +1418,7 @@ export default function TransactionsPage() {
           <div className="p-8 text-center text-muted-foreground text-sm">
             {selectedStatement === "all"
               ? "Selecione uma fatura para ver os lançamentos"
-              : selectedFillFilter !== "all" 
+              : selectedFillFilter !== "all"
                 ? "Todos os lançamentos já estão preenchidos para este filtro! 🎉"
                 : "Nenhuma transação encontrada"}
           </div>
@@ -1443,9 +1466,8 @@ export default function TransactionsPage() {
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         transition={{ delay: Math.min(i * 0.01, 0.5) }}
-                        className={`border-b border-border last:border-0 hover:bg-muted/30 transition-colors group ${
-                          isSelected ? "bg-primary/5" : ""
-                        }`}
+                        className={`border-b border-border last:border-0 hover:bg-muted/30 transition-colors group ${isSelected ? "bg-primary/5" : ""
+                          }`}
                       >
                         <td className="p-3 w-10">
                           {isSelectable && (
@@ -1464,22 +1486,22 @@ export default function TransactionsPage() {
                         <td className="p-3 max-w-[150px]">
                           {editingAliasId === t.id ? (
                             <div className="flex items-center gap-1">
-                               <Input
-                                  value={aliasValue}
-                                  onChange={(e) => setAliasValue(e.target.value)}
-                                  className="h-7 text-xs w-full px-2"
-                                  autoFocus
-                                  onKeyDown={(e) => {
-                                      if (e.key === "Enter") updateAlias.mutate({ id: t.id, alias: aliasValue.trim() || null });
-                                      if (e.key === "Escape") setEditingAliasId(null);
-                                  }}
-                               />
-                               <Button size="icon" variant="ghost" className="h-6 w-6 text-primary shrink-0" onClick={() => updateAlias.mutate({ id: t.id, alias: aliasValue.trim() || null })}>
-                                  <CheckCircle className="h-4 w-4" />
-                               </Button>
-                               <Button size="icon" variant="ghost" className="h-6 w-6 text-muted-foreground shrink-0" onClick={() => setEditingAliasId(null)}>
-                                  <X className="h-4 w-4" />
-                               </Button>
+                              <Input
+                                value={aliasValue}
+                                onChange={(e) => setAliasValue(e.target.value)}
+                                className="h-7 text-xs w-full px-2"
+                                autoFocus
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") updateAlias.mutate({ id: t.id, alias: aliasValue.trim() || null });
+                                  if (e.key === "Escape") setEditingAliasId(null);
+                                }}
+                              />
+                              <Button size="icon" variant="ghost" className="h-6 w-6 text-primary shrink-0" onClick={() => updateAlias.mutate({ id: t.id, alias: aliasValue.trim() || null })}>
+                                <CheckCircle className="h-4 w-4" />
+                              </Button>
+                              <Button size="icon" variant="ghost" className="h-6 w-6 text-muted-foreground shrink-0" onClick={() => setEditingAliasId(null)}>
+                                <X className="h-4 w-4" />
+                              </Button>
                             </div>
                           ) : (
                             <div className="flex items-center group/alias min-h-[28px]">
@@ -1623,8 +1645,11 @@ export default function TransactionsPage() {
                               </Button>
                             </div>
                           ) : (
-                            <div className="flex items-center justify-end gap-1 group/amount">
-                              <span>{t.type === "payment" ? "- " : ""}R$ {Number(t.amount).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
+                            <div className="flex items-start justify-end gap-1 group/amount">
+                              <div className="flex flex-col items-end">
+                                <span>{t.type === "payment" ? "- " : ""}R$ {Number(t.amount).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
+                                {renderInstallmentInfo(t)}
+                              </div>
                               {role === "admin" && (
                                 <Button
                                   variant="ghost"
@@ -1720,7 +1745,7 @@ export default function TransactionsPage() {
                   {selectedTxIds.size === 1 ? "selecionada" : "selecionadas"}
                 </span>
               </div>
-              
+
               <div className="flex items-center gap-1.5">
                 <Button
                   variant="secondary"
@@ -1877,13 +1902,12 @@ export default function TransactionsPage() {
                   </div>
                   <div className="h-1.5 rounded-full bg-muted overflow-hidden mb-3">
                     <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        assignedPct === 100
-                          ? "bg-emerald-500"
-                          : assignedPct < 50
-                            ? "bg-rose-500"
-                            : "bg-amber-500"
-                      }`}
+                      className={`h-full rounded-full transition-all duration-500 ${assignedPct === 100
+                        ? "bg-emerald-500"
+                        : assignedPct < 50
+                          ? "bg-rose-500"
+                          : "bg-amber-500"
+                        }`}
                       style={{ width: `${assignedPct}%` }}
                     />
                   </div>
@@ -1895,19 +1919,17 @@ export default function TransactionsPage() {
             <div className="flex items-center">
               <button
                 onClick={() => setSelectedFillFilter(selectedFillFilter === "no-assignment" ? "all" : "no-assignment")}
-                className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium border transition-all ${
-                  selectedFillFilter === "no-assignment"
-                    ? "border-amber-400 bg-amber-50 text-amber-900 shadow-sm"
-                    : "border-border bg-muted/40 text-muted-foreground active:bg-muted"
-                }`}
+                className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium border transition-all ${selectedFillFilter === "no-assignment"
+                  ? "border-amber-400 bg-amber-50 text-amber-900 shadow-sm"
+                  : "border-border bg-muted/40 text-muted-foreground active:bg-muted"
+                  }`}
               >
                 <ClipboardList className="w-3.5 h-3.5 shrink-0" />
                 <span>Falta definir quem comprou</span>
-                <span className={`min-w-[20px] h-5 rounded-full text-[10px] font-bold flex items-center justify-center px-1.5 ${
-                  progressStats.noAssignment > 0
-                    ? selectedFillFilter === "no-assignment" ? "bg-amber-200 text-amber-900" : "bg-amber-100 text-amber-800"
-                    : "bg-emerald-100 text-emerald-700"
-                }`}>
+                <span className={`min-w-[20px] h-5 rounded-full text-[10px] font-bold flex items-center justify-center px-1.5 ${progressStats.noAssignment > 0
+                  ? selectedFillFilter === "no-assignment" ? "bg-amber-200 text-amber-900" : "bg-amber-100 text-amber-800"
+                  : "bg-emerald-100 text-emerald-700"
+                  }`}>
                   {progressStats.noAssignment}
                 </span>
               </button>

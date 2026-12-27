@@ -166,6 +166,65 @@ export function matchCardHolderToProfile(
   return null;
 }
 
+export interface InstallmentRef {
+  current: number;
+  total: number;
+  amount: number;
+}
+
+/**
+ * Verifica se um lançamento do histórico é uma parcela ANTERIOR da MESMA compra parcelada.
+ *
+ * Estabelecimentos com várias compras parceladas (ex.: 2 compras na mesma loja) geravam
+ * apelidos trocados porque só o nome/total era comparado. Agora exigimos:
+ *  - mesmo número total de parcelas;
+ *  - parcela anterior (cand.current < target.current);
+ *  - sequência coerente com a distância em meses (ex.: 5/10 hoje → 4/10 há 1 mês, 3/10 há 2 meses);
+ *    tolera ±1 de deslocamento (fechamento de fatura) apenas se o valor for idêntico;
+ *  - valor da parcela compatível (até R$ 1,00 ou 3%).
+ *
+ * Retorna a pontuação do match ou `null` quando NÃO é a mesma compra.
+ */
+export function scoreInstallmentChainMatch(
+  target: InstallmentRef,
+  cand: InstallmentRef & { distance: number }
+): number | null {
+  if (cand.distance < 1) return null;
+  if (cand.total !== target.total) return null;
+  if (cand.current >= target.current) return null;
+
+  const expected = target.current - cand.distance;
+  const seqDiff = Math.abs(cand.current - expected);
+  const amountDiff = Math.abs(Math.abs(cand.amount) - Math.abs(target.amount));
+  const amountTol = Math.max(1, Math.abs(target.amount) * 0.03);
+
+  if (seqDiff === 0) {
+    if (amountDiff > amountTol) return null;
+  } else if (seqDiff === 1) {
+    if (amountDiff >= 0.05) return null;
+  } else {
+    return null;
+  }
+
+  let score = 200;
+  if (seqDiff === 0) score += 60;
+  if (amountDiff < 0.05) score += 80;
+  else score += Math.round(40 * (1 - amountDiff / amountTol));
+  return score;
+}
+
+/** Dois lançamentos do histórico pertencem à mesma cadeia de parcelas? */
+function sameChain(
+  a: { parsed: { current: number; total: number } | null; amount: number; distance: number },
+  b: { parsed: { current: number; total: number } | null; amount: number; distance: number }
+): boolean {
+  if (!a.parsed || !b.parsed) return false;
+  if (a.parsed.total !== b.parsed.total) return false;
+  if (a.distance === b.distance) return false; // mesmo mês = outra compra
+  if (Math.abs(a.amount - b.amount) >= 0.05) return false;
+  return a.parsed.current - b.parsed.current === b.distance - a.distance;
+}
+
 export function buildBatchSuggestions(input: BuildSuggestionsInput): BuildSuggestionsOutput {
   const {
     currentTransactions,
@@ -244,6 +303,66 @@ export function buildBatchSuggestions(input: BuildSuggestionsInput): BuildSugges
     (t) => (t.type || "purchase") !== "payment" && Number(t.amount) > 0
   );
 
+  // ── Pré-cálculo: casamento 1-para-1 entre parcelas atuais e parcelas anteriores ──
+  // Evita que duas compras parceladas da mesma loja "puxem" o mesmo lançamento do histórico
+  // (e, portanto, o mesmo apelido).
+  type ChainPair = { txId: string; h: IndexedHistoryTx; score: number };
+  const chainCandidates = new Map<string, ChainPair[]>();
+  const allPairs: ChainPair[] = [];
+
+  for (const t of actionable) {
+    const p = parseInstallment(t.description || "");
+    if (!p || p.current <= 1) continue;
+    const amount = Math.round(Number(t.amount) * 100) / 100;
+    const key = normalizeMerchant(t.description || "");
+    const token = firstTokenOf(key);
+    const pool = [...(byMerchant.get(key) || []), ...(token ? byToken.get(token) || [] : [])];
+    const seen = new Set<string>();
+    const list: ChainPair[] = [];
+    const holderFirst = t.card_holder ? normalizeText(t.card_holder).split(" ")[0] || "" : "";
+    const curAliasNorm = (t.alias || "").trim().toLowerCase();
+    for (const h of pool) {
+      if (seen.has(h.id) || h.id === t.id || !h.parsed) continue;
+      seen.add(h.id);
+      const base = scoreInstallmentChainMatch(
+        { current: p.current, total: p.total, amount },
+        { current: h.parsed.current, total: h.parsed.total, amount: h.amount, distance: h.distance }
+      );
+      if (base === null) continue;
+      let score = base;
+      if (h.merchantKey === key) score += 30;
+      if (h.assigns.length > 0) score += 20;
+      if (h.alias) score += 10;
+      if (curAliasNorm && h.alias && h.alias.trim().toLowerCase() === curAliasNorm) score += 60;
+      if (holderFirst && h.cardHolder) {
+        const hHolderFirst = normalizeText(h.cardHolder).split(" ")[0] || "";
+        if (hHolderFirst) score += hHolderFirst === holderFirst ? 35 : -35;
+      }
+      score += (lookbackMonths + 1 - h.distance) * 3;
+      const pair = { txId: t.id, h, score };
+      list.push(pair);
+      allPairs.push(pair);
+    }
+    chainCandidates.set(t.id, list);
+  }
+
+  allPairs.sort((a, b) => b.score - a.score);
+  const chainBest = new Map<string, ChainPair>();
+  const claimedHistory = new Set<string>();
+  for (const pair of allPairs) {
+    if (chainBest.has(pair.txId) || claimedHistory.has(pair.h.id)) continue;
+    chainBest.set(pair.txId, pair);
+    claimedHistory.add(pair.h.id);
+  }
+  // Também reservar os demais meses da mesma cadeia para quem a "ganhou"
+  const chainOwner = new Map<string, string>(); // historyId -> txId
+  for (const [txId, pair] of chainBest) {
+    chainOwner.set(pair.h.id, txId);
+    for (const c of chainCandidates.get(txId) || []) {
+      if (sameChain(c.h, pair.h) && !chainOwner.has(c.h.id)) chainOwner.set(c.h.id, txId);
+    }
+  }
+
   const suggestions: BatchSuggestion[] = [];
   const notFound: BatchSuggestion[] = [];
 
@@ -272,46 +391,29 @@ export function buildBatchSuggestions(input: BuildSuggestionsInput): BuildSugges
     let confidence = 0;
     let aliasFrom: IndexedHistoryTx | null = null;
 
-    // 1) Parcela anterior
+    // 1) Parcela anterior da MESMA compra (casamento 1-para-1)
     if (p && p.current > 1) {
-      const pool = [...(byMerchant.get(key) || []), ...(token ? byToken.get(token) || [] : [])];
-      const seen = new Set<string>();
-      let bestScore = 0;
-      const validPool: IndexedHistoryTx[] = [];
-
-      for (const h of pool) {
-        if (seen.has(h.id) || h.id === t.id || h.distance < 1 || !h.parsed || h.parsed.total !== p.total) {
-          continue;
-        }
-        seen.add(h.id);
-        validPool.push(h);
-
-        const diff = Math.abs(h.amount - amount);
-        let score = 100;
-        if (diff < 0.05) score += 80;
-        else if (diff < 1) score += 60;
-        else if (diff < 5) score += 20;
-        if (h.parsed.current === p.current - h.distance) score += 50;
-        if (h.merchantKey === key) score += 30;
-        if (h.assigns.length > 0) score += 20;
-        if (h.alias) score += 10;
-        score += (lookbackMonths + 1 - h.distance) * 3;
-
-        if (score > bestScore) {
-          bestScore = score;
-          best = h;
-        }
-      }
-
-      if (best) {
+      const match = chainBest.get(t.id);
+      if (match) {
+        best = match.h;
         source = "installment";
-        confidence = bestScore >= 250 ? 95 : bestScore >= 200 ? 85 : bestScore >= 160 ? 70 : 55;
-        validPool.sort((a, b) => a.distance - b.distance);
-        aliasFrom = best.alias ? best : validPool.find((h) => !!h.alias) || best;
+        confidence = match.score >= 360 ? 95 : match.score >= 320 ? 85 : 70;
+        if (best.alias) {
+          aliasFrom = best;
+        } else {
+          // Apelido de outro mês, desde que seja comprovadamente a mesma cadeia de parcelas
+          const sameChainWithAlias = (chainCandidates.get(t.id) || [])
+            .map((c) => c.h)
+            .filter((h) => !!h.alias && chainOwner.get(h.id) === t.id && sameChain(h, match.h))
+            .sort((a, b) => a.distance - b.distance);
+          aliasFrom = sameChainWithAlias[0] || null;
+        }
       }
     }
 
     // 2) Mesmo estabelecimento
+    //    Para parcelas, NUNCA herdamos apelido por estabelecimento (outra compra na mesma loja
+    //    teria o apelido errado). Só usamos o padrão de quem costuma comprar ali, com confiança baixa.
     if (!best) {
       const exact = (byMerchant.get(key) || []).filter((h) => h.id !== t.id);
       const pool =
@@ -344,10 +446,11 @@ export function buildBatchSuggestions(input: BuildSuggestionsInput): BuildSugges
         confidence = Math.round(
           (exact.length > 0 ? 50 : 35) + 35 * ratio + (top.count >= 3 ? 10 : top.count >= 2 ? 5 : 0)
         );
-        confidence = Math.min(confidence, 92);
+        confidence = Math.min(confidence, p ? 55 : 92);
       }
 
-      aliasFrom = pool.find((h) => !!h.alias) || null;
+      // Apelido por estabelecimento só para compras à vista e vindo de compras à vista
+      aliasFrom = p ? null : pool.find((h) => !!h.alias && !h.parsed) || null;
     }
 
     let rawSuggestedUsers: { userId: string; share: number }[] = [];
