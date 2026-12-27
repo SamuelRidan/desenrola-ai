@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
   buildBatchSuggestions,
+  extractInstallmentSearchPattern,
+  firstTokenOf,
   matchCardHolderToProfile,
+  normalizeMerchant,
+  pickBestSingleInstallmentCandidate,
   scaleShares,
   type HistoryTransactionInput,
   type StatementTransactionRow,
@@ -359,6 +363,230 @@ describe("batch-recover", () => {
         ]
       );
       expect(res.suggestions.find((s) => s.txId === "tv")!.suggestedAlias).toBe("TV Sala");
+    });
+  });
+
+  describe('estabelecimento real "MP *37551516S PARC ... RIO DE JANEI"', () => {
+    const run = (currentTxs: StatementTransactionRow[], historyTxs: HistoryTransactionInput[]) =>
+      buildBatchSuggestions({
+        currentTransactions: currentTxs,
+        historyTransactions: historyTxs,
+        statementLabels: { "stmt-prev-1": "Nov/2026 · Cartão", "stmt-prev-2": "Out/2026 · Cartão" },
+        validations: [],
+        profileMap: PROFILES,
+        currentUserId: "u-samuel",
+        isAdmin: true,
+      });
+
+    it("preserva o código 37551516S na normalização e extrai o prefixo antes de PARC para busca no banco", () => {
+      const desc = "MP *37551516S PARC 04/10 RIO DE JANEI";
+      const key = normalizeMerchant(desc);
+      expect(key).toBe("37551516S RIO DE JANEI");
+      expect(firstTokenOf(key)).toBe("37551516S");
+      expect(extractInstallmentSearchPattern(desc)).toBe("MP *37551516S");
+    });
+
+    it("separa corretamente múltiplas compras com início 'MP *37551516S PARC' (lote e recuperação individual)", () => {
+      const currentTxs: StatementTransactionRow[] = [
+        {
+          id: "mp-c1",
+          description: "MP *37551516S PARC 04/10 RIO DE JANEI",
+          alias: null,
+          amount: 185.0,
+          statement_id: "stmt-cur",
+          transaction_assignments: [],
+        },
+        {
+          id: "mp-c2",
+          description: "MP *37551516S PARC 02/10 RIO DE JANEI",
+          alias: null,
+          amount: 92.5,
+          statement_id: "stmt-cur",
+          transaction_assignments: [],
+        },
+        {
+          id: "mp-c3",
+          description: "MP *37551516S PARC 04/10 RIO DE JANEI",
+          alias: null,
+          amount: 310.0,
+          statement_id: "stmt-cur",
+          transaction_assignments: [],
+        },
+        {
+          id: "mp-nova",
+          description: "MP *37551516S PARC 01/06 RIO DE JANEI",
+          alias: null,
+          amount: 185.0,
+          statement_id: "stmt-cur",
+          transaction_assignments: [],
+        },
+      ];
+
+      const historyTxs: HistoryTransactionInput[] = [
+        {
+          id: "h-mp-c1",
+          description: "MP *37551516S PARC 03/10 RIO DE JANEI",
+          alias: "Compra 1 (10x 185)",
+          amount: 185.0,
+          statement_id: "stmt-prev-1",
+          distance: 1,
+          transaction_assignments: [{ user_id: "u-renata", share_amount: 185.0 }],
+        },
+        {
+          id: "h-mp-c2",
+          description: "MP *37551516S PARC 01/10 RIO DE JANEI",
+          alias: "Compra 2 (10x 92,50)",
+          amount: 92.5,
+          statement_id: "stmt-prev-1",
+          distance: 1,
+          transaction_assignments: [{ user_id: "u-renata", share_amount: 92.5 }],
+        },
+        {
+          id: "h-mp-c3",
+          description: "MP *37551516S PARC 03/10 RIO DE JANEI",
+          alias: "Compra 3 (10x 310)",
+          amount: 310.0,
+          statement_id: "stmt-prev-1",
+          distance: 1,
+          transaction_assignments: [{ user_id: "u-samuel", share_amount: 310.0 }],
+        },
+      ];
+
+      // 1) Recuperação em lote
+      const batch = run(currentTxs, historyTxs);
+      const allBatch = [...batch.suggestions, ...batch.notFound];
+      expect(allBatch.find((s) => s.txId === "mp-c1")!.suggestedAlias).toBe("Compra 1 (10x 185)");
+      expect(allBatch.find((s) => s.txId === "mp-c2")!.suggestedAlias).toBe("Compra 2 (10x 92,50)");
+      expect(allBatch.find((s) => s.txId === "mp-c3")!.suggestedAlias).toBe("Compra 3 (10x 310)");
+      // 1ª parcela nova no mesmo estabelecimento e mesmo valor (185) NÃO pode copiar apelido da outra compra
+      expect(allBatch.find((s) => s.txId === "mp-nova")!.suggestedAlias).toBeNull();
+
+      // 2) Modal individual ("Recuperar Histórico") para cada parcela
+      const single1 = pickBestSingleInstallmentCandidate(currentTxs[0], historyTxs);
+      expect(single1.alias).toBe("Compra 1 (10x 185)");
+      const single2 = pickBestSingleInstallmentCandidate(currentTxs[1], historyTxs);
+      expect(single2.alias).toBe("Compra 2 (10x 92,50)");
+      const single3 = pickBestSingleInstallmentCandidate(currentTxs[2], historyTxs);
+      expect(single3.alias).toBe("Compra 3 (10x 310)");
+      const singleNova = pickBestSingleInstallmentCandidate(currentTxs[3], historyTxs);
+      expect(singleNova.best).toBeNull();
+      expect(singleNova.alias).toBeNull();
+    });
+
+    it("duas compras 'MP *37551516S PARC' de MESMO valor em meses diferentes: a sem apelido não rouba o apelido da outra", () => {
+      const currentTxs: StatementTransactionRow[] = [
+        {
+          id: "mp-04-10",
+          description: "MP *37551516S PARC 04/10 RIO DE JANEI",
+          alias: null,
+          amount: 150,
+          statement_id: "stmt-cur",
+          transaction_assignments: [],
+        },
+        {
+          id: "mp-02-10",
+          description: "MP *37551516S PARC 02/10 RIO DE JANEI",
+          alias: null,
+          amount: 150,
+          statement_id: "stmt-cur",
+          transaction_assignments: [],
+        },
+      ];
+      const historyTxs: HistoryTransactionInput[] = [
+        {
+          id: "h-03-10",
+          description: "MP *37551516S PARC 03/10 RIO DE JANEI",
+          alias: "Presente Aniversário",
+          amount: 150,
+          statement_id: "stmt-prev-1",
+          distance: 1,
+          transaction_assignments: [{ user_id: "u-renata", share_amount: 150 }],
+        },
+        {
+          id: "h-01-10",
+          description: "MP *37551516S PARC 01/10 RIO DE JANEI",
+          alias: null,
+          amount: 150,
+          statement_id: "stmt-prev-1",
+          distance: 1,
+          transaction_assignments: [{ user_id: "u-samuel", share_amount: 150 }],
+        },
+      ];
+
+      const batch = run(currentTxs, historyTxs);
+      expect(batch.suggestions.find((s) => s.txId === "mp-04-10")!.suggestedAlias).toBe("Presente Aniversário");
+      expect(batch.suggestions.find((s) => s.txId === "mp-02-10")!.suggestedAlias).toBeNull();
+
+      const single02 = pickBestSingleInstallmentCandidate(currentTxs[1], historyTxs);
+      expect(single02.best?.id).toBe("h-01-10");
+      expect(single02.alias).toBeNull();
+    });
+
+    it("não confunde 'MP *37551516S PARC 04/10 RIO DE JANEI' com outro vendedor 'MP *99887766S PARC 04/10 RIO DE JANEI' de mesmo valor", () => {
+      const currentTxs: StatementTransactionRow[] = [
+        {
+          id: "mp-3755",
+          description: "MP *37551516S PARC 04/10 RIO DE JANEI",
+          alias: null,
+          amount: 200,
+          statement_id: "stmt-cur",
+          transaction_assignments: [],
+        },
+        {
+          id: "mp-outro",
+          description: "MP *99887766S PARC 04/10 RIO DE JANEI",
+          alias: null,
+          amount: 200,
+          statement_id: "stmt-cur",
+          transaction_assignments: [],
+        },
+      ];
+      const historyTxs: HistoryTransactionInput[] = [
+        {
+          id: "h-3755",
+          description: "MP *37551516S PARC 03/10 RIO DE JANEI",
+          alias: "Apelido 37551516S",
+          amount: 200,
+          statement_id: "stmt-prev-1",
+          distance: 1,
+          transaction_assignments: [{ user_id: "u-samuel", share_amount: 200 }],
+        },
+      ];
+
+      const batch = run(currentTxs, historyTxs);
+      const allBatch = [...batch.suggestions, ...batch.notFound];
+      expect(allBatch.find((s) => s.txId === "mp-3755")!.suggestedAlias).toBe("Apelido 37551516S");
+      expect(allBatch.find((s) => s.txId === "mp-outro")!.suggestedAlias).toBeNull();
+
+      const singleOutro = pickBestSingleInstallmentCandidate(currentTxs[1], historyTxs);
+      expect(singleOutro.best).toBeNull();
+      expect(singleOutro.alias).toBeNull();
+    });
+
+    it("mantém a cadeia mesmo quando a 10ª parcela trunca 1 caractere da cidade no final ('RIO DE JANE')", () => {
+      const target = {
+        id: "mp-10",
+        description: "MP *37551516S PARC 10/10 RIO DE JANE",
+        alias: null,
+        amount: 185,
+        statement_id: "stmt-cur",
+        transaction_assignments: [],
+      };
+      const historyTxs: HistoryTransactionInput[] = [
+        {
+          id: "h-09",
+          description: "MP *37551516S PARC 09/10 RIO DE JANEI",
+          alias: "Compra 10x",
+          amount: 185,
+          statement_id: "stmt-prev-1",
+          distance: 1,
+          transaction_assignments: [{ user_id: "u-renata", share_amount: 185 }],
+        },
+      ];
+
+      const batch = run([target], historyTxs);
+      expect(batch.suggestions[0].suggestedAlias).toBe("Compra 10x");
+      expect(pickBestSingleInstallmentCandidate(target, historyTxs).alias).toBe("Compra 10x");
     });
   });
 });

@@ -93,16 +93,64 @@ export function normalizeText(text: string): string {
     .trim();
 }
 
+/** Normalização alfanumérica para nomes de estabelecimentos (preserva códigos como "37551516S" em "MP *37551516S"). */
+export function normalizeMerchantText(text: string): string {
+  return (text || "")
+    .toUpperCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Z0-9 ]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function normalizeMerchant(desc: string): string {
   const p = parseInstallment(desc || "");
   const base = p ? p.cleanDesc : desc || "";
-  const words = normalizeText(base).split(" ").filter(Boolean);
+  const words = normalizeMerchantText(base).split(" ").filter(Boolean);
   while (words.length > 1 && PREFIXES.has(words[0])) words.shift();
   return words.join(" ");
 }
 
 export function firstTokenOf(key: string): string {
-  return key.split(" ").find((w) => w.length >= 4) || "";
+  const first = (key || "").split(" ")[0] || "";
+  return first.length >= 4 ? first : "";
+}
+
+/**
+ * Verifica se duas chaves normalizadas representam o MESMO estabelecimento em compras parceladas.
+ * Aceita igualdade exata ou truncamento no final da linha (ex.: "37551516S RIO DE JANEI" vs "37551516S RIO DE JANE"),
+ * mas rejeita lojas distintas que apenas compartilham a 1ª palavra (ex.: "LOJAS AMERICANAS" vs "LOJAS RENNER").
+ */
+export function isSameInstallmentMerchantKey(keyA: string, keyB: string): boolean {
+  if (!keyA || !keyB) return false;
+  if (keyA === keyB) return true;
+  const shorter = keyA.length <= keyB.length ? keyA : keyB;
+  const longer = keyA.length <= keyB.length ? keyB : keyA;
+  if (!longer.startsWith(shorter)) return false;
+  if (shorter.length < 6) return false;
+  const nextChar = longer[shorter.length];
+  return nextChar === " " || shorter.length >= 12;
+}
+
+/**
+ * Extrai o prefixo seguro para busca `.ilike("description", "${prefix}%")` de parcelas anteriores no banco.
+ * Ex.: "MP *37551516S PARC 04/10 RIO DE JANEI" → "MP *37551516S"
+ *      (antes usava cleanDesc "MP *37551516S RIO DE JANEI", que não batia porque "PARC 03/10" fica no meio).
+ */
+export function extractInstallmentSearchPattern(description: string): string {
+  const raw = (description || "").trim();
+  const parcMatch = raw.match(/^(.*?)\s*[-–]?\s*\bPARC(?:ELA)?\.?\s*\d{1,2}\s*(?:\/|DE)\s*\d{1,2}\b/i);
+  const endMatch = !parcMatch ? raw.match(/^(.*?)\s*[-–]?\s*\d{1,2}\s*(?:\/|DE)\s*\d{1,2}\s*$/i) : null;
+  const rawPrefix = (parcMatch ? parcMatch[1] : endMatch ? endMatch[1] : raw).trim();
+  const parts = rawPrefix.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return raw;
+
+  const firstClean = normalizeMerchantText(parts[0]).split(" ")[0] || "";
+  if ((PREFIXES.has(firstClean) || parts[0].length < 5) && parts.length >= 2) {
+    return `${parts[0]} ${parts[1]}`;
+  }
+  return parts[0].length >= 5 ? parts[0] : rawPrefix;
 }
 
 /** Escala as cotas do histórico para o valor atual, ajustando o arredondamento na última cota. */
@@ -225,6 +273,94 @@ function sameChain(
   return a.parsed.current - b.parsed.current === b.distance - a.distance;
 }
 
+export interface SingleInstallmentCandidate {
+  id: string;
+  description: string;
+  alias: string | null;
+  amount: number;
+  distance: number;
+  transaction_assignments?: RawAssignment[] | null;
+}
+
+export interface ScoredSingleCandidate<T extends SingleInstallmentCandidate> {
+  candidate: T;
+  score: number | null;
+  parsed: { current: number; total: number; cleanDesc: string } | null;
+  amountDiff: number;
+}
+
+/**
+ * Seleciona a melhor parcela anterior da MESMA compra para o modal individual ("Recuperar Histórico").
+ * Garante que estabelecimentos com o mesmo prefixo (ex.: "MP *37551516S PARC ...") nunca misturem
+ * apelidos de compras diferentes.
+ */
+export function pickBestSingleInstallmentCandidate<T extends SingleInstallmentCandidate>(
+  target: { id: string; description: string; amount: number },
+  candidates: T[]
+): { best: T | null; alias: string | null; bestScore: number | null; scored: ScoredSingleCandidate<T>[] } {
+  const parsed = parseInstallment(target.description || "");
+  if (!parsed || parsed.current <= 1) {
+    return { best: null, alias: null, bestScore: null, scored: [] };
+  }
+  const targetMerchant = normalizeMerchant(target.description || "");
+  const txAmount = Math.abs(Number(target.amount) || 0);
+
+  const scored: ScoredSingleCandidate<T>[] = candidates
+    .filter((c) => c.id !== target.id)
+    .map((c) => {
+      const cParsed = parseInstallment(c.description || "");
+      const cAmount = Math.abs(Number(c.amount) || 0);
+      const amountDiff = Math.abs(cAmount - txAmount);
+      const cMerchant = normalizeMerchant(c.description || "");
+
+      if (!cParsed || !isSameInstallmentMerchantKey(targetMerchant, cMerchant)) {
+        return { candidate: c, score: null, parsed: cParsed, amountDiff };
+      }
+
+      let score = scoreInstallmentChainMatch(
+        { current: parsed.current, total: parsed.total, amount: txAmount },
+        { current: cParsed.current, total: cParsed.total, amount: cAmount, distance: c.distance }
+      );
+      if (score !== null) {
+        if (cMerchant === targetMerchant) score += 30;
+        if (c.transaction_assignments && c.transaction_assignments.length > 0) score += 20;
+        if (c.alias) score += 10;
+        score += (6 - Math.min(c.distance, 5)) * 3;
+      }
+      return { candidate: c, score, parsed: cParsed, amountDiff };
+    });
+
+  const valid = scored.filter((s): s is ScoredSingleCandidate<T> & { score: number } => s.score !== null);
+  valid.sort((a, b) => b.score - a.score);
+
+  const top = valid[0];
+  if (!top) {
+    return { best: null, alias: null, bestScore: null, scored };
+  }
+
+  let alias = top.candidate.alias || null;
+  if (!alias && top.parsed) {
+    const topRef = {
+      parsed: { current: top.parsed.current, total: top.parsed.total },
+      amount: Math.abs(Number(top.candidate.amount) || 0),
+      distance: top.candidate.distance,
+    };
+    const fromChain = valid
+      .filter((s) => {
+        if (!s.candidate.alias || !s.parsed) return false;
+        return sameChain(topRef, {
+          parsed: { current: s.parsed.current, total: s.parsed.total },
+          amount: Math.abs(Number(s.candidate.amount) || 0),
+          distance: s.candidate.distance,
+        });
+      })
+      .sort((a, b) => a.candidate.distance - b.candidate.distance);
+    if (fromChain[0]) alias = fromChain[0].candidate.alias;
+  }
+
+  return { best: top.candidate, alias, bestScore: top.score, scored };
+}
+
 export function buildBatchSuggestions(input: BuildSuggestionsInput): BuildSuggestionsOutput {
   const {
     currentTransactions,
@@ -324,6 +460,7 @@ export function buildBatchSuggestions(input: BuildSuggestionsInput): BuildSugges
     for (const h of pool) {
       if (seen.has(h.id) || h.id === t.id || !h.parsed) continue;
       seen.add(h.id);
+      if (!isSameInstallmentMerchantKey(key, h.merchantKey)) continue;
       const base = scoreInstallmentChainMatch(
         { current: p.current, total: p.total, amount },
         { current: h.parsed.current, total: h.parsed.total, amount: h.amount, distance: h.distance }

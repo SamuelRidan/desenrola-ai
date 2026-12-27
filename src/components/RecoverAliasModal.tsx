@@ -7,7 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { History, CheckCircle, AlertCircle, Loader2, User, CreditCard, Calendar, FileText, Tag } from "lucide-react";
 import { parseInstallment } from "@/components/InstallmentModal";
-import { normalizeMerchant, scoreInstallmentChainMatch } from "@/lib/batch-recover";
+import { extractInstallmentSearchPattern, pickBestSingleInstallmentCandidate } from "@/lib/batch-recover";
 
 interface RecoverAliasModalProps {
   open: boolean;
@@ -190,12 +190,10 @@ export default function RecoverAliasModal({ open, onOpenChange, transaction, pro
           return;
         }
 
-        // Extract a short base name for ilike search (first meaningful word/prefix)
-        // e.g. "SilvanaRodrig RIO DE JANEI" → "SilvanaRodrig"
-        // e.g. "DaviBladoPlat CAMPINAS" → "DaviBladoPlat"
-        const cleanBase = parsed.cleanDesc;
-        const shortBase = cleanBase.split(/\s+/)[0]; // First word of the base
-        const searchPattern = shortBase && shortBase.length >= 5 ? shortBase : cleanBase;
+        // Extract safe prefix before PARC / XX/YY
+        // e.g. "MP *37551516S PARC 04/10 RIO DE JANEI" → "MP *37551516S"
+        // e.g. "SilvanaRodrig RIO DE JANEI 04/10" → "SilvanaRodrig"
+        const searchPattern = extractInstallmentSearchPattern(transaction.description);
 
         log(`Busca por: "${searchPattern}%"`);
 
@@ -227,63 +225,28 @@ export default function RecoverAliasModal({ open, onOpenChange, transaction, pro
           return;
         }
 
-        // Score each candidate — only candidates that are provably a PREVIOUS installment of the
-        // SAME purchase are accepted (same total, coherent sequence for the month distance and
-        // compatible amount). This prevents copying the alias of a different installment purchase
-        // made at the same store.
-        const currentMerchant = normalizeMerchant(transaction.description);
-        const scored = candidates
-          .filter((c: any) => c.id !== transaction.id)
-          .map((c: any) => {
-            const cParsed = parseInstallment(c.description || "");
-            const cAmount = Math.abs(Number(c.amount));
-            const distance = stmtDistance[c.statement_id] || 5;
-            const amountDiff = Math.abs(cAmount - txAmount);
-            if (!cParsed) return { ...c, score: null, cParsed, amountDiff, distance };
+        const withDistance = candidates.map((c: any) => ({
+          ...c,
+          distance: stmtDistance[c.statement_id] || 5,
+        }));
 
-            let score = scoreInstallmentChainMatch(
-              { current: parsed.current, total: parsed.total, amount: txAmount },
-              { current: cParsed.current, total: cParsed.total, amount: cAmount, distance }
-            );
-            if (score !== null) {
-              if (normalizeMerchant(c.description || "") === currentMerchant) score += 30;
-              if (c.transaction_assignments && c.transaction_assignments.length > 0) score += 20;
-              if (c.alias) score += 10;
-              score += (6 - distance) * 3;
-            }
-            return { ...c, score, cParsed, amountDiff, distance };
-          });
+        const { best, alias: resolvedAlias, bestScore, scored } = pickBestSingleInstallmentCandidate(
+          { id: transaction.id, description: transaction.description, amount: txAmount },
+          withDistance
+        );
 
         log("--- Candidatos ---");
-        scored.slice(0, 12).forEach((c: any) => {
-          const parcInfo = c.cParsed ? `${c.cParsed.current}/${c.cParsed.total}` : "?";
-          const aliasInfo = c.alias ? `"${c.alias}"` : "(sem apelido)";
-          const status = c.score === null ? "❌ outra compra" : `✓ score=${c.score}`;
-          log(`  ${status} | ${aliasInfo} | ${parcInfo} | -${c.distance} mês(es) | R$ ${c.amount} (diff=${c.amountDiff.toFixed(2)}) | "${c.description}"`);
+        scored.slice(0, 12).forEach((s) => {
+          const parcInfo = s.parsed ? `${s.parsed.current}/${s.parsed.total}` : "?";
+          const aliasInfo = s.candidate.alias ? `"${s.candidate.alias}"` : "(sem apelido)";
+          const status = s.score === null ? "❌ outra compra" : `✓ score=${s.score}`;
+          log(`  ${status} | ${aliasInfo} | ${parcInfo} | -${s.candidate.distance} mês(es) | R$ ${s.candidate.amount} (diff=${s.amountDiff.toFixed(2)}) | "${s.candidate.description}"`);
         });
 
-        const valid = scored.filter((c: any) => c.score !== null);
-        valid.sort((a: any, b: any) => b.score - a.score);
-
-        const best = valid[0];
         if (best) {
-          // If the best match has no alias, take it from another month of the SAME chain
-          let aliasSource = best;
-          if (!best.alias) {
-            const sameChainWithAlias = valid
-              .filter((c: any) =>
-                c.alias &&
-                c.distance !== best.distance &&
-                c.cParsed.total === best.cParsed.total &&
-                Math.abs(Math.abs(Number(c.amount)) - Math.abs(Number(best.amount))) < 0.05 &&
-                best.cParsed.current - c.cParsed.current === c.distance - best.distance
-              )
-              .sort((a: any, b: any) => a.distance - b.distance);
-            if (sameChainWithAlias[0]) aliasSource = sameChainWithAlias[0];
-          }
-          const info = aliasSource.alias ? `apelido "${aliasSource.alias}"` : "sem apelido, mas com info de atribuição";
-          log(`✅ Parcela anterior da mesma compra: ${info} (score ${best.score})`);
-          setFound({ ...extractResult(best), alias: aliasSource.alias });
+          const info = resolvedAlias ? `apelido "${resolvedAlias}"` : "sem apelido, mas com info de atribuição";
+          log(`✅ Parcela anterior da mesma compra: ${info} (score ${bestScore})`);
+          setFound({ ...extractResult(best), alias: resolvedAlias });
           setDebugInfo(logs.join("\n"));
           setLoading(false);
           return;
